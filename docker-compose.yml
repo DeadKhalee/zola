@@ -29,6 +29,7 @@ services:
       DB_SET_ROLE: service_role
       SUPABASE_JWT_SECRET: dev-secret-dev-secret-dev-secret-123456
       LOCAL_AUTH_STUB_SYNC: "true"
+      LOCAL_DEMO_CAMPAIGNS: "true"
       PROVIDER_WEBHOOK_SECRET_MOCK: dev-webhook-secret
       REQUIRE_STAFF_MFA: "false"
   admin:

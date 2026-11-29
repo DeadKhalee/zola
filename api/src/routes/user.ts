@@ -6,6 +6,7 @@ import { requireAuth } from '../middleware/auth';
 import { decodeCursor, encodeCursor, h, idem, pageSize } from '../lib/http';
 import { canonicalJson, sha256 } from '../lib/crypto';
 import { getProvider, mustProvider } from '../providers';
+import { LOCAL_DEMO_CAMPAIGNS } from '../services/demo_campaigns';
 
 export const user = Router();
 
@@ -197,7 +198,7 @@ user.get('/campaigns', requireAuth, h(async (req) => {
         and (select count(*) from campaign_budget_reservations r where r.version_id = v.id and r.state in ('reserved','consumed')) < v.max_outcomes
         and not exists (select 1 from task_assignments t where t.user_id=$2 and t.version_id=v.id and t.status in ('assigned','submitted','settled'))
       order by v.created_at desc limit 50`, [prof.country_code, uid]);
-  return r.rows.map((x) => ({
+  const liveCampaigns = r.rows.map((x) => ({
     campaign_id: x.campaign_id, terms_version: x.terms_version, privacy_notice_version: x.privacy_notice_version, sponsor: x.sponsor,
     title: x.title,
     instructions: verificationRequired ? 'Complete identity verification to view the full task instructions.' : x.instructions,
@@ -206,8 +207,33 @@ user.get('/campaigns', requireAuth, h(async (req) => {
     time_limit_minutes: x.time_limit_minutes,
     can_accept: !verificationRequired,
     verification_required: verificationRequired,
+    demo_only: false,
     payout_disclosure: mc ? { minimum: { amount_minor: mc.payout_minimum_minor, currency: mc.currency }, rank_name: mc.membership_name, fee_flat_minor: mc.payout_fee_flat_minor, fee_bps: mc.payout_fee_bps, timing: mc.payout_timing_text } : null,
   }));
+  const includeLocalDemo = process.env.NODE_ENV === 'development'
+    && process.env.LOCAL_DEMO_CAMPAIGNS === 'true'
+    && prof.country_code === 'MW';
+  const demoCampaigns = includeLocalDemo ? LOCAL_DEMO_CAMPAIGNS.map((x) => ({
+    campaign_id: x.campaign_id,
+    terms_version: x.terms_version,
+    privacy_notice_version: x.privacy_notice_version,
+    sponsor: x.sponsor,
+    title: x.title,
+    instructions: x.instructions,
+    task_type: x.task_type,
+    reward: { amount_minor: x.reward_amount_minor, currency: x.reward_currency },
+    points: x.points_awarded,
+    time_limit_minutes: x.time_limit_minutes,
+    can_accept: false,
+    verification_required: verificationRequired,
+    demo_only: true,
+    payout_disclosure: mc ? { minimum: { amount_minor: mc.payout_minimum_minor, currency: mc.currency }, rank_name: mc.membership_name, fee_flat_minor: mc.payout_fee_flat_minor, fee_bps: mc.payout_fee_bps, timing: mc.payout_timing_text } : null,
+  })) : [];
+  // Stable daily shuffle gives each participant a varied feed without reordering it on every refresh.
+  const utcDay = new Date().toISOString().slice(0, 10);
+  return [...liveCampaigns, ...demoCampaigns].sort((a, b) =>
+    sha256(uid + ':' + utcDay + ':' + a.campaign_id).localeCompare(sha256(uid + ':' + utcDay + ':' + b.campaign_id)),
+  );
 }));
 
 // ---------------------------------------------------------------- tasks

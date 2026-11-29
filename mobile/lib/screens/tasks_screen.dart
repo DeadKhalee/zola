@@ -32,7 +32,8 @@ class _TasksScreenState extends State<TasksScreen> {
     final quota = (tasks['daily_quota'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
     final rewards = await ApiClient.instance.get('/me/rewards') as Map<String, dynamic>;
     final payoutProgress = (rewards['payout_progress'] as Map?)?.cast<String, dynamic>();
-    return [mine, open, campaigns.length - open.length, quota, payoutProgress, verificationRequired];
+    final hasLocalPreviews = campaigns.any((campaign) => campaign['demo_only'] == true);
+    return [mine, open, campaigns.length - open.length, quota, payoutProgress, verificationRequired, hasLocalPreviews];
   }
 
   Future<void> _refresh() async {
@@ -106,6 +107,14 @@ class _TasksScreenState extends State<TasksScreen> {
             final remainingToday = (quota['remaining_today'] as num?)?.toInt() ?? 0;
             final payoutProgress = (snap.data![4] as Map?)?.cast<String, dynamic>();
             final verificationRequired = snap.data![5] as bool;
+            final hasLocalPreviews = snap.data![6] as bool;
+            final liveCampaignCount = open.where((campaign) => campaign['demo_only'] != true).length;
+            final demoCampaignCount = open.length - liveCampaignCount;
+            final availabilityDetail = demoCampaignCount > 0
+                ? (liveCampaignCount > 0
+                    ? liveCampaignCount.toString() + ' live · ' + demoCampaignCount.toString() + ' samples'
+                    : demoCampaignCount.toString() + ' sample previews')
+                : remainingToday > 0 ? open.length.toString() + ' tasks' : 'Daily limit reached';
             return ListView(
               padding: const EdgeInsets.fromLTRB(22, 0, 22, 30),
               children: [
@@ -145,6 +154,18 @@ class _TasksScreenState extends State<TasksScreen> {
                       ),
                     ]),
                   ),
+                if (hasLocalPreviews)
+                  ZolaPanel(
+                    color: ZolaPalette.brassSoft,
+                    child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(Icons.info_outline_rounded, color: ZolaPalette.forest, size: 19),
+                      SizedBox(width: 9),
+                      Expanded(child: Text(
+                        'Local preview only. Demo sponsors are fictional, sample rewards are illustrative, and these cards cannot be accepted or paid.',
+                        style: TextStyle(color: ZolaPalette.ink, fontSize: 12, height: 1.4),
+                      )),
+                    ]),
+                  ),
                 _TaskQuotaPanel(
                   usedToday: usedToday,
                   dailyLimit: dailyLimit,
@@ -163,7 +184,7 @@ class _TasksScreenState extends State<TasksScreen> {
                     color: const Color(0xFFF0F3EF),
                     child: const Text('Some partner tasks are not available in this app yet. We will show them when their secure provider flow is ready.', style: TextStyle(color: ZolaPalette.ink, fontSize: 12, height: 1.4)),
                   ),
-                ZolaSectionHeading('Available now', detail: remainingToday > 0 ? open.length.toString() + ' tasks' : 'Daily limit reached'),
+                ZolaSectionHeading('Available now', detail: availabilityDetail),
                 if (open.isEmpty)
                   const ZolaEmptyState(
                     icon: Icons.hourglass_empty_rounded,
@@ -177,6 +198,7 @@ class _TasksScreenState extends State<TasksScreen> {
                     onAccepted: _refresh,
                     canAccept: remainingToday > 0,
                     requiresIdentity: verificationRequired,
+                    demoOnly: campaign['demo_only'] == true,
                     onVerify: widget.onOpenAccount,
                   ),
               ],
@@ -335,6 +357,7 @@ class _CampaignCard extends StatefulWidget {
   final VoidCallback onAccepted;
   final bool canAccept;
   final bool requiresIdentity;
+  final bool demoOnly;
   final VoidCallback onVerify;
   const _CampaignCard({
     super.key,
@@ -342,6 +365,7 @@ class _CampaignCard extends StatefulWidget {
     required this.onAccepted,
     required this.canAccept,
     required this.requiresIdentity,
+    required this.demoOnly,
     required this.onVerify,
   });
   @override
@@ -423,13 +447,20 @@ class _CampaignCardState extends State<_CampaignCard> {
             ])),
             const Icon(Icons.arrow_outward_rounded, color: ZolaPalette.muted, size: 18),
           ]),
+          if (widget.demoOnly) ...[
+            const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Divider(height: 1)),
+            Text(
+              (campaign['instructions'] ?? '').toString(),
+              style: const TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45),
+            ),
+          ],
           const Padding(padding: EdgeInsets.symmetric(vertical: 15), child: Divider(height: 1)),
           Row(children: [
             const Icon(Icons.schedule_rounded, size: 16, color: ZolaPalette.muted),
             const SizedBox(width: 6),
             Text(campaign['time_limit_minutes'].toString() + ' min', style: Theme.of(context).textTheme.bodyMedium),
             const Spacer(),
-            const Text('IF VERIFIED', style: TextStyle(color: ZolaPalette.muted, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+            Text(widget.demoOnly ? 'DEMO VALUE' : 'IF VERIFIED', style: const TextStyle(color: ZolaPalette.muted, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
             const SizedBox(width: 8),
             Text(Money.fromJson(campaign['reward']).format(),
                 style: const TextStyle(color: ZolaPalette.forest, fontSize: 17, fontWeight: FontWeight.w800)),
@@ -440,14 +471,16 @@ class _CampaignCardState extends State<_CampaignCard> {
             child: FilledButton(
               onPressed: _busy
                   ? null
-                  : widget.requiresIdentity
-                      ? widget.onVerify
-                      : widget.canAccept
-                          ? _accept
-                          : null,
+                  : widget.demoOnly
+                      ? null
+                      : widget.requiresIdentity
+                          ? widget.onVerify
+                          : widget.canAccept
+                              ? _accept
+                              : null,
               child: _busy
                   ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface))
-                  : Text(widget.requiresIdentity ? 'Verify identity to accept' : widget.canAccept ? 'Review task' : 'Daily task limit reached'),
+                  : Text(widget.demoOnly ? 'Preview only · no payout' : widget.requiresIdentity ? 'Verify identity to accept' : widget.canAccept ? 'Review task' : 'Daily task limit reached'),
             ),
           ),
         ]),
