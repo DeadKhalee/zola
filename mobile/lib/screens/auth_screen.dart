@@ -1,0 +1,132 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../core/zola_theme.dart';
+import '../core/zola_ui.dart';
+
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({super.key});
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _signUp = false, _busy = false;
+  String? _message;
+
+  Future<void> _submit() async {
+    setState(() { _busy = true; _message = null; });
+    try {
+      final auth = Supabase.instance.client.auth;
+      if (_signUp) {
+        await auth.signUp(email: _email.text.trim(), password: _password.text);
+        _message = 'Check your email to verify your address, then sign in.';
+        _signUp = false;
+      } else {
+        await auth.signInWithPassword(email: _email.text.trim(), password: _password.text);
+      }
+    } on AuthException catch (e) {
+      _message = e.message;
+    } catch (_) {
+      _message = 'Something went wrong. Please try again.';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(24, 30, 24, 28),
+                children: [
+                  Center(
+                    child: Column(children: [
+                      Container(
+                        width: 62,
+                        height: 62,
+                        decoration: BoxDecoration(color: ZolaPalette.forest, borderRadius: BorderRadius.circular(21)),
+                        child: const Icon(Icons.spa_rounded, color: ZolaPalette.brass, size: 31),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text('Zola', style: TextStyle(color: ZolaPalette.forest, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -1)),
+                      const SizedBox(height: 5),
+                      const Text('REAL TASKS. VERIFIED REWARDS.', style: TextStyle(color: ZolaPalette.brass, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
+                    ]),
+                  ),
+                  const SizedBox(height: 24),
+                  ZolaPanel(
+                    padding: const EdgeInsets.all(22),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(_signUp ? 'Create your account' : 'Welcome back', style: Theme.of(context).textTheme.headlineMedium),
+                      const SizedBox(height: 6),
+                      Text(
+                        _signUp ? 'Join campaigns and earn when your work is verified.' : 'Sign in to continue to your Zola workspace.',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: 22),
+                      TextField(
+                        controller: _email,
+                        keyboardType: TextInputType.emailAddress,
+                        autofillHints: const [AutofillHints.email],
+                        decoration: const InputDecoration(labelText: 'Email address', prefixIcon: Icon(Icons.mail_outline_rounded)),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _password,
+                        obscureText: true,
+                        autofillHints: const [AutofillHints.password],
+                        decoration: const InputDecoration(labelText: 'Password', prefixIcon: Icon(Icons.lock_outline_rounded)),
+                      ),
+                      if (_message != null) ...[
+                        const SizedBox(height: 14),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(color: ZolaPalette.brassSoft, borderRadius: BorderRadius.circular(13)),
+                          child: Text(_message!, style: const TextStyle(color: ZolaPalette.forest, fontSize: 12, height: 1.4)),
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                      FilledButton(
+                        onPressed: _busy ? null : _submit,
+                        child: _busy
+                            ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface))
+                            : Text(_signUp ? 'Create account' : 'Sign in'),
+                      ),
+                      const SizedBox(height: 6),
+                      Center(
+                        child: TextButton(
+                          onPressed: _busy ? null : () => setState(() { _signUp = !_signUp; _message = null; }),
+                          child: Text(_signUp ? 'I already have an account' : 'Create an account'),
+                        ),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 16),
+                  const ZolaPanel(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    child: Row(children: [
+                      Icon(Icons.verified_user_outlined, color: ZolaPalette.forest, size: 19),
+                      SizedBox(width: 10),
+                      Expanded(child: Text('Rewards are based on verified tasks and campaign budgets.', style: TextStyle(color: ZolaPalette.muted, fontSize: 11, height: 1.4))),
+                    ]),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+}

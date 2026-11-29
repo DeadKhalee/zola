@@ -1,0 +1,59 @@
+import { q, tx } from '../db';
+import { applyProviderPayoutStatus } from './payouts';
+
+export async function processWebhookEvent(eventId: string) {
+  const ev = (await q(`select * from provider_webhook_events where id=$1`, [eventId])).rows[0];
+  if (!ev || !ev.signature_valid || ['processed', 'ignored'].includes(ev.processing_state)) return;
+  await q(`update provider_webhook_events set processing_state='processing' where id=$1`, [eventId]);
+  try {
+    const outcome = await tx((c) => dispatch(c, ev));
+    await q(`update provider_webhook_events set processing_state=$2, processed_at=now(), failure_code=null where id=$1`, [eventId, outcome === 'ignored' ? 'ignored' : 'processed']);
+  } catch (e: any) {
+    await q(`update provider_webhook_events set processing_state='failed', failure_code=$2 where id=$1`, [eventId, String(e.message).slice(0, 120)]);
+    throw e;                                              // outbox retries with backoff, then dead-letters
+  }
+}
+
+async function dispatch(c: any, ev: any): Promise<'ok' | 'ignored'> {
+  const d = ev.payload ?? {};
+  const rid = 'webhook:' + ev.id;
+  switch (ev.event_type) {
+    case 'funding.settled': {
+      await c.query(`select settle_campaign_funding($1,$2,$3,$4,$5,$6,$7,$8,null,$9)`,
+        [ev.provider_code, d.intent_ref, d.txn_ref, d.amount_minor, d.currency, d.fee_minor ?? 0, ev.body_hash, ev.event_at, rid]);
+      return 'ok';
+    }
+    case 'refund.settled':
+      await c.query(`select settle_campaign_refund($1,$2,$3)`, [d.event_id, d.txn_ref, rid]);
+      return 'ok';
+    case 'payout.status':
+      await applyProviderPayoutStatus(c, d.payout_id, d.status, { providerTxnRef: d.provider_txn_ref, settled: d.settled, failureCode: d.failure_code, evidence: `webhook:${ev.provider_code}:${ev.provider_event_id}` });
+      return 'ok';
+    case 'kyc.status': {
+      const row = (await c.query(`select id, status, reviewer_id from kyc_cases where provider_code=$1 and provider_case_ref=$2 for update`, [ev.provider_code, d.case_ref])).rows[0];
+      if (!row) return 'ignored';
+      if (row.reviewer_id && ['approved', 'rejected'].includes(row.status)) return 'ignored';   // staff decision stands
+      // provider-led, but high-risk approvals go to a human (enhanced due diligence)
+      const status = d.status === 'approved' && d.risk_tier === 'high' ? 'escalated' : d.status;
+      await c.query(
+        `update kyc_cases set status=$2, risk_tier=coalesce($3,risk_tier), document_type=coalesce($4,document_type), name_match=coalesce($5,name_match),
+                liveness_result=coalesce($6,liveness_result), expires_at=$7, decision_reason_safe=$8,
+                decided_at = case when $2 in ('approved','rejected','expired') then now() else decided_at end
+          where id=$1`, [row.id, status, d.risk_tier ?? null, d.document_type ?? null, d.name_match ?? null, d.liveness_result ?? null, d.expires_at ?? null, d.reason_safe ?? null]);
+      return 'ok';
+    }
+    case 'task.completed': {
+      const s = (await c.query(`select id from task_submissions where assignment_id=$1`, [d.assignment_id])).rows[0];
+      if (!s) throw new Error('SUBMISSION_NOT_FOUND_YET');   // retried by outbox: callback may beat the user's submission
+      await c.query(`select decide_submission($1,$2,$3,$4,$5,null,'provider',null,$6)`,
+        [s.id, d.passed ? 'verified' : 'rejected', ev.provider_code, d.ref ?? null, d.passed ? 'PROVIDER_CONFIRMED' : 'PROVIDER_REJECTED', rid]);
+      return 'ok';
+    }
+    case 'membership.payment.settled':
+      await c.query(`select settle_membership_payment($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [ev.provider_code, d.txn_ref, d.payment_id, d.amount_minor, d.currency, d.tax_minor ?? 0, d.fee_minor ?? 0, rid]);
+      return 'ok';
+    default:
+      return 'ignored';
+  }
+}

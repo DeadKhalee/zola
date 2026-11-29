@@ -1,0 +1,7 @@
+- main [ref=e2]:
+  - heading "Zola Admin" [level=1] [ref=e3]
+  - generic [ref=e4]:
+    - textbox "Work email" [ref=e5]
+    - textbox "Password" [ref=e6]
+    - textbox "6-digit authenticator code" [ref=e7]
+    - button "Sign in" [ref=e8] [cursor=pointer]

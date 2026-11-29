@@ -1,0 +1,115 @@
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify, JWTVerifyGetKey } from 'jose';
+import { config } from '../config';
+import { q } from '../db';
+import { AppError } from '../errors';
+
+let jwks: JWTVerifyGetKey | undefined;
+
+type SupabaseAuthUser = {
+  id?: string;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  confirmed_at?: string | null;
+  app_metadata?: { aal?: string };
+};
+
+async function fetchSupabaseUser(token: string, cfg: ReturnType<typeof config>): Promise<SupabaseAuthUser> {
+  const supabaseUrl = cfg.SUPABASE_URL.replace(/\/+$/, '');
+  if (!supabaseUrl || !cfg.SUPABASE_PUBLISHABLE_KEY) throw new Error('Supabase user verification is not configured.');
+  const response = await fetch(supabaseUrl + '/auth/v1/user', {
+    headers: {
+      apikey: cfg.SUPABASE_PUBLISHABLE_KEY,
+      authorization: 'Bearer ' + token,
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error('Supabase rejected the access token.');
+  const user = await response.json() as SupabaseAuthUser;
+  if (!user.id) throw new Error('Supabase returned no user for the access token.');
+  return user;
+}
+
+async function verify(token: string) {
+  const cfg = config();
+  if (cfg.LOCAL_AUTH_STUB_SYNC) {
+    const user = await fetchSupabaseUser(token, cfg);
+    return {
+      sub: user.id,
+      email: user.email ?? undefined,
+      role: 'authenticated',
+      aud: cfg.JWT_AUDIENCE,
+      aal: user.app_metadata?.aal,
+      email_confirmed_at: user.email_confirmed_at ?? user.confirmed_at ?? null,
+    };
+  }
+
+  const algorithm = decodeProtectedHeader(token).alg;
+  const supabaseUrl = cfg.SUPABASE_URL.replace(/\/+$/, '');
+  const issuer = cfg.JWT_ISSUER || (supabaseUrl ? supabaseUrl + '/auth/v1' : '');
+  const jwksUrl = cfg.SUPABASE_JWKS_URL || (supabaseUrl ? supabaseUrl + '/auth/v1/.well-known/jwks.json' : '');
+
+  // Legacy Supabase projects use HS256, whose private key is not exposed by JWKS.
+  // Ask Supabase Auth to validate that token rather than putting its signing secret in this app.
+  if (algorithm === 'HS256' && supabaseUrl && cfg.SUPABASE_PUBLISHABLE_KEY) {
+    const user = await fetchSupabaseUser(token, cfg);
+    return { sub: user.id, email: user.email ?? undefined, role: 'authenticated', aud: cfg.JWT_AUDIENCE };
+  }
+
+  const useJwks = Boolean(jwksUrl && algorithm !== 'HS256');
+  const opts: any = { audience: cfg.JWT_AUDIENCE, algorithms: useJwks ? ['RS256', 'ES256', 'EdDSA'] : ['HS256'] };
+  if (issuer) opts.issuer = issuer;
+  if (useJwks) {
+    jwks ??= createRemoteJWKSet(new URL(jwksUrl));
+    return (await jwtVerify(token, jwks, opts)).payload;
+  }
+  return (await jwtVerify(token, new TextEncoder().encode(cfg.SUPABASE_JWT_SECRET), opts)).payload;
+}
+/** Validates signature, issuer, audience, expiry. The JWT is identity only — never a source of roles/KYC/permissions. */
+export const requireAuth: RequestHandler = async (req, _res, next) => {
+  try {
+    const h = req.header('authorization') ?? '';
+    const m = /^Bearer (.+)$/i.exec(h);
+    if (!m) throw new AppError('UNAUTHENTICATED', 401, 'Sign in required.');
+    const p = await verify(m[1]).catch(() => {
+      throw new AppError('UNAUTHENTICATED', 401, 'Your session is invalid or has expired.');
+    });
+    if (!p.sub || p.role === 'anon') throw new AppError('UNAUTHENTICATED', 401, 'Sign in required.');
+    if (config().LOCAL_AUTH_STUB_SYNC) {
+      await q('insert into auth.users (id, email, email_confirmed_at) values ($1,$2,$3) ' +
+              'on conflict (id) do update set email=excluded.email, email_confirmed_at=excluded.email_confirmed_at',
+        [String(p.sub), p.email ?? null, (p as any).email_confirmed_at ?? null],
+      );
+    }
+    req.auth = { userId: String(p.sub), email: p.email as string | undefined, aal: String((p as any).aal ?? 'aal1'), token: m[1] };
+    next();
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** Staff authorisation: roles come from server-owned user_roles, re-read on EVERY request; MFA enforced. */
+export const requireRoles = (...allowed: string[]): RequestHandler => async (req, _res, next) => {
+  try {
+    const cfg = config();
+    if (!req.auth) throw new AppError('UNAUTHENTICATED', 401, 'Sign in required.');
+    if (cfg.REQUIRE_STAFF_MFA && req.auth.aal !== 'aal2') {
+      throw new AppError('MFA_REQUIRED', 403, 'Multi-factor authentication is required for staff actions.');
+    }
+    const r = await q<{ role_code: string }>(
+      `select role_code from user_roles where auth_user_id = $1 and revoked_at is null and (expires_at is null or expires_at > now())`,
+      [req.auth.userId],
+    );
+    const roles = r.rows.map((x) => x.role_code);
+    if (!roles.some((x) => allowed.includes(x) || x === 'super_admin' && allowed.includes('super_admin'))) {
+      throw new AppError('FORBIDDEN', 403, 'You do not have permission for this action.');
+    }
+    req.staff = { roles };
+    next();
+  } catch (e) {
+    next(e);
+  }
+};
+
+export const activeRole = (req: Request, allowed: string[]) => req.staff!.roles.find((r) => allowed.includes(r)) ?? req.staff!.roles[0];
+export type { NextFunction, Response };

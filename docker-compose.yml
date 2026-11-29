@@ -1,0 +1,52 @@
+# Local development stack with plain Postgres (no Supabase). Production uses Supabase-managed Postgres/Auth.
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: zola }
+    ports: ["54331:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d zola"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    volumes: [zola_pg:/var/lib/postgresql/data]
+  migrate:
+    image: postgres:16
+    depends_on: { db: { condition: service_healthy } }
+    environment: { DATABASE_URL: postgres://postgres:postgres@db:5432/zola }
+    volumes: [".:/work"]
+    working_dir: /work
+    entrypoint: ["bash", "-c", "./scripts/migrate.sh --with-auth-stub && psql $$DATABASE_URL -q -f scripts/dev_seed.sql"]
+  api:
+    build: ./api
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    ports: ["4000:4000"]
+    env_file: ./admin/.env.local
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://postgres:postgres@db:5432/zola
+      DB_SET_ROLE: service_role
+      SUPABASE_JWT_SECRET: dev-secret-dev-secret-dev-secret-123456
+      LOCAL_AUTH_STUB_SYNC: "true"
+      PROVIDER_WEBHOOK_SECRET_MOCK: dev-webhook-secret
+      REQUIRE_STAFF_MFA: "false"
+  admin:
+    build: ./admin
+    depends_on: { api: { condition: service_started } }
+    ports: ["3000:3000"]
+    env_file: ./admin/.env.local
+    environment:
+      NODE_ENV: production
+      API_BASE_URL: http://api:4000/v1
+  worker:
+    build: ./api
+    command: ["node", "dist/worker/index.js"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://postgres:postgres@db:5432/zola
+      DB_SET_ROLE: service_role
+      SUPABASE_JWT_SECRET: dev-secret-dev-secret-dev-secret-123456
+      PROVIDER_WEBHOOK_SECRET_MOCK: dev-webhook-secret
+volumes: { zola_pg: {} }
