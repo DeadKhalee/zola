@@ -34,7 +34,7 @@ class _CountryPickerState extends State<CountryPicker> {
                   title: 'Countries could not load',
                   detail: friendly(snapshot.error!),
                   action: OutlinedButton.icon(
-                    onPressed: () => setState(() => _future = _load()),
+                    onPressed: () => setState(() { _future = _load(); }),
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('Try again'),
                   ),

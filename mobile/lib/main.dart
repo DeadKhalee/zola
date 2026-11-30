@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'config.dart';
-import 'core/zola_theme.dart';
 import 'core/api_client.dart';
+import 'core/referral_link.dart';
+import 'core/zola_theme.dart';
 import 'screens/admin_preview_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_shell.dart';
 import 'screens/profile_screen.dart';
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (const bool.fromEnvironment('ADMIN_PREVIEW')) {
@@ -35,20 +36,25 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) => StreamBuilder<AuthState>(
         stream: Supabase.instance.client.auth.onAuthStateChange,
-        builder: (context, _) =>
-            Supabase.instance.client.auth.currentSession == null ? const AuthScreen() : const ProfileGate(),
+        builder: (context, _) {
+          final referralCode = referralCodeFromUri();
+          return Supabase.instance.client.auth.currentSession == null
+              ? AuthScreen(referralCode: referralCode)
+              : ProfileGate(referralCode: referralCode);
+        },
       );
 }
 
 class ProfileGate extends StatefulWidget {
-  const ProfileGate({super.key});
+  final String? referralCode;
+  const ProfileGate({super.key, this.referralCode});
   @override
   State<ProfileGate> createState() => _ProfileGateState();
 }
 
 class _ProfileGateState extends State<ProfileGate> {
   late Future<dynamic> _me = ApiClient.instance.get('/me');
-  void _reload() => setState(() => _me = ApiClient.instance.get('/me'));
+  void _reload() => setState(() { _me = ApiClient.instance.get('/me'); });
 
   @override
   Widget build(BuildContext context) => FutureBuilder<dynamic>(
@@ -67,7 +73,12 @@ class _ProfileGateState extends State<ProfileGate> {
             );
           }
           final profile = (snap.data as Map)['profile'];
-          return profile == null ? ProfileScreen(onDone: _reload) : const HomeShell();
+          final metadataCode = normalizeReferralCode(
+            Supabase.instance.client.auth.currentUser?.userMetadata?['referral_code'],
+          );
+          return profile == null
+              ? ProfileScreen(onDone: _reload, initialReferralCode: widget.referralCode ?? metadataCode)
+              : const HomeShell();
         },
       );
 }

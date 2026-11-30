@@ -4,7 +4,8 @@ import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+  final String? referralCode;
+  const AuthScreen({super.key, this.referralCode});
   @override
   State<AuthScreen> createState() => _AuthScreenState();
 }
@@ -15,13 +16,25 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _signUp = false, _busy = false;
   String? _message;
 
+  @override
+  void initState() {
+    super.initState();
+    _signUp = widget.referralCode != null;
+  }
+
   Future<void> _submit() async {
     setState(() { _busy = true; _message = null; });
     try {
       final auth = Supabase.instance.client.auth;
       if (_signUp) {
-        await auth.signUp(email: _email.text.trim(), password: _password.text);
-        _message = 'Check your email to verify your address, then sign in.';
+        await auth.signUp(
+          email: _email.text.trim(),
+          password: _password.text,
+          data: widget.referralCode == null ? null : {'referral_code': widget.referralCode},
+        );
+        _message = widget.referralCode == null
+            ? 'Check your email to verify your address, then sign in.'
+            : 'Check your email to verify your address. Your invite will be attached during account setup.';
         _signUp = false;
       } else {
         await auth.signInWithPassword(email: _email.text.trim(), password: _password.text);
@@ -76,6 +89,16 @@ class _AuthScreenState extends State<AuthScreen> {
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                       const SizedBox(height: 22),
+                      if (widget.referralCode != null && _signUp) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(color: ZolaPalette.brassSoft, borderRadius: BorderRadius.circular(13)),
+                          child: const Text('You opened an invitation. The referral code will be attached during account setup.',
+                              style: TextStyle(color: ZolaPalette.forest, fontSize: 12, height: 1.4)),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
                       TextField(
                         controller: _email,
                         keyboardType: TextInputType.emailAddress,

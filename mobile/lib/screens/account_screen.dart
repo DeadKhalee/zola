@@ -27,7 +27,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Future<void> _refresh() async {
     final next = _load();
-    setState(() => _future = next);
+    setState(() { _future = next; });
     try {
       await next;
     } catch (_) {
@@ -164,6 +164,12 @@ class _AccountScreenState extends State<AccountScreen> {
                   icon: const Icon(Icons.refresh_rounded),
                   label: const Text('Try again'),
                 ),
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: _signOut,
+                icon: const Icon(Icons.logout_rounded),
+                label: const Text('Sign out and sign in again'),
               ),
             ],
           );

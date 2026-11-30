@@ -3,12 +3,14 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/api_client.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
+import '../core/referral_link.dart';
 import 'country_picker.dart';
 
 /// Country selection, legal details and consent for a new participant.
 class ProfileScreen extends StatefulWidget {
   final VoidCallback onDone;
-  const ProfileScreen({super.key, required this.onDone});
+  final String? initialReferralCode;
+  const ProfileScreen({super.key, required this.onDone, this.initialReferralCode});
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -19,12 +21,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _first = TextEditingController();
   final _last = TextEditingController();
   final _phone = TextEditingController();
+  final _referralCode = TextEditingController();
   DateTime? _dob;
   bool _terms = false;
   bool _privacy = false;
   bool _busy = false;
   bool _resendingEmail = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _referralCode.text = normalizeReferralCode(widget.initialReferralCode) ?? '';
+  }
 
   Future<void> _pickCountry() async {
     final country = await Navigator.of(context).push<Map<String, dynamic>>(
@@ -84,6 +93,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'legal_last_name': _last.text.trim(),
         'date_of_birth': _dob!.toIso8601String().substring(0, 10),
         if (phone.isNotEmpty) 'phone_e164': phone,
+        if (_referralCode.text.trim().isNotEmpty) 'referral_code': _referralCode.text.trim().toUpperCase(),
         'consents': [
           {'document_type': 'terms', 'version': '1'},
           {'document_type': 'privacy', 'version': '1'},
@@ -106,6 +116,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _first.dispose();
     _last.dispose();
     _phone.dispose();
+    _referralCode.dispose();
     super.dispose();
   }
 
@@ -205,6 +216,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Mobile number (optional)',
                       hintText: 'Include country code, for example +265…',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _referralCode,
+                    textCapitalization: TextCapitalization.characters,
+                    maxLength: 16,
+                    decoration: const InputDecoration(
+                      labelText: 'Referral code (optional)',
+                      helperText: 'Enter the code shared by the person who invited you.',
                     ),
                   ),
                   const SizedBox(height: 12),

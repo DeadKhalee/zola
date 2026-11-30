@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { randomBytes } from 'crypto';
 import { q, tx } from '../db';
 import { AppError } from '../errors';
 import { requireAuth } from '../middleware/auth';
@@ -30,6 +31,7 @@ const profileBody = z.object({
   display_name: z.string().trim().min(1).max(60).optional(),
   date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   phone_e164: z.string().regex(/^\+[1-9]\d{6,14}$/).optional(),
+  referral_code: z.string().trim().regex(/^[A-Fa-f0-9]{16}$/).transform((s) => s.toUpperCase()).optional(),
   locale: z.string().max(10).default('en'),
   timezone: z.string().max(40).default('UTC'),
   consents: z.array(z.object({ document_type: z.enum(['terms', 'privacy', 'rewards_terms']), version: z.string().max(20) })).min(1),
@@ -43,7 +45,30 @@ user.post('/onboarding/profile', requireAuth, h(async (req) => {
     if (!country) throw new AppError('COUNTRY_UNKNOWN', 422, 'Unknown country.');
     const ok = (await c.query(`select market_capability($1,'registration') ok`, [b.country_code])).rows[0].ok;
     if (!ok) throw new AppError('MARKET_REGISTRATION_DISABLED', 403, 'Registration is not currently available for this country.');
+    await c.query(`select pg_advisory_xact_lock(hashtextextended($1,0))`, [uid]);
     const existing = (await c.query(`select country_code from profiles where user_id=$1 for update`, [uid])).rows[0];
+    let referralCodeId: string | undefined;
+    if (b.referral_code) {
+      if (existing) {
+        const linked = (await c.query(
+          `select rc.code from referral_attributions ra join referral_codes rc on rc.id=ra.referral_code_id where ra.referred_user_id=$1`, [uid])).rows[0];
+        if (!linked || linked.code !== b.referral_code) {
+          throw new AppError('REFERRAL_CODE_LOCKED', 409, 'A referral code can only be added during initial account setup.');
+        }
+      } else {
+        const program = (await c.query(
+          `select 1 from referral_programs where country_code=$1 and state='active' and effective_from <= now() and (effective_to is null or effective_to > now()) limit 1`,
+          [b.country_code])).rowCount;
+        if (!program) throw new AppError('REFERRAL_PROGRAM_UNAVAILABLE', 403, 'Referrals are not currently available in this country.');
+        const code = (await c.query(
+          `select rc.id, rc.owner_user_id, p.country_code from referral_codes rc join profiles p on p.user_id=rc.owner_user_id where rc.code=$1 and rc.active`,
+          [b.referral_code])).rows[0];
+        if (!code) throw new AppError('REFERRAL_CODE_INVALID', 422, 'That referral code is not valid. Check the code and try again.');
+        if (code.owner_user_id === uid) throw new AppError('SELF_REFERRAL', 422, 'You cannot use your own referral code.');
+        if (code.country_code !== b.country_code) throw new AppError('REFERRAL_MARKET_MISMATCH', 422, 'The referral code is not available in your selected country.');
+        referralCodeId = code.id;
+      }
+    }
     if (existing && existing.country_code !== b.country_code) {
       const liabilities = (await c.query(`select 1 from ledger_lines where owner_type='user' and owner_id=$1 limit 1`, [uid])).rowCount;
       if (liabilities) throw new AppError('COUNTRY_CHANGE_REVIEW', 409, 'Changing country requires a support review because you have earned rewards. Please contact support.');
@@ -56,6 +81,11 @@ user.post('/onboarding/profile', requireAuth, h(async (req) => {
          phone_e164=excluded.phone_e164, locale=excluded.locale, timezone=excluded.timezone,
          email_verified_at=(select email_confirmed_at from auth.users where id=$1)`,
       [uid, b.country_code, b.legal_first_name, b.legal_last_name, b.display_name ?? b.legal_first_name, b.date_of_birth, b.phone_e164 ?? null, b.locale, b.timezone]);
+    if (referralCodeId) {
+      const referrer = (await c.query(`select owner_user_id from referral_codes where id=$1`, [referralCodeId])).rows[0].owner_user_id;
+      await c.query(`insert into referral_attributions (referred_user_id, referrer_user_id, referral_code_id, country_code) values ($1,$2,$3,$4)`,
+        [uid, referrer, referralCodeId, b.country_code]);
+    }
     for (const k of b.consents) {
       await c.query(
         `insert into user_consents (user_id, document_type, version, locale, source, ip_hash)
@@ -80,6 +110,50 @@ user.get('/me', requireAuth, h(async (req) => {
   return { user_id: req.auth!.userId, email: req.auth!.email, profile: r.rows[0] ?? null };
 }));
 
+// ---------------------------------------------------------------- referrals (one level; first settled membership payment only)
+user.get('/me/referrals', requireAuth, h(async (req) => {
+  const uid = req.auth!.userId;
+  const profile = (await q(`select country_code from profiles where user_id=$1`, [uid])).rows[0];
+  if (!profile) throw new AppError('PROFILE_INCOMPLETE', 403, 'Complete account setup first.');
+  const program = (await q(
+    `select id, currency, commission_bps, reward_basis from referral_programs
+      where country_code=$1 and state='active' and effective_from <= now() and (effective_to is null or effective_to > now())
+      order by version desc limit 1`, [profile.country_code])).rows[0];
+  let code: string | null = null;
+  if (program) {
+    code = (await q(`select code from referral_codes where owner_user_id=$1 and active=true`, [uid])).rows[0]?.code ?? null;
+    if (!code) {
+      for (let attempt = 0; attempt < 3 && !code; attempt++) {
+        const created = (await q(
+          `insert into referral_codes (owner_user_id, code)
+           values ($1,$2) on conflict do nothing returning code`,
+          [uid, randomBytes(8).toString('hex').toUpperCase()])).rows[0];
+        code = created?.code ?? (await q(`select code from referral_codes where owner_user_id=$1 and active=true`, [uid])).rows[0]?.code ?? null;
+      }
+      if (!code) throw new AppError('REFERRAL_CODE_UNAVAILABLE', 503, 'Your referral code is temporarily unavailable. Please try again.');
+    }
+  }
+  const totals = (await q(
+    `select count(*)::int as referred_count, count(rc.id)::int as qualified_count
+       from referral_attributions ra left join referral_commissions rc on rc.referred_user_id=ra.referred_user_id
+      where ra.referrer_user_id=$1`, [uid])).rows[0];
+  const earned = (await q(
+    `select currency, sum(amount_minor)::bigint as amount_minor from referral_commissions
+      where referrer_user_id=$1 group by currency order by currency`, [uid])).rows;
+  const referrals = (await q(
+    `select ra.attributed_at,
+            case when rc.id is null then 'waiting_for_first_settled_membership_payment' else 'rewarded' end as status,
+            rc.amount_minor, rc.currency, rc.credited_at
+       from referral_attributions ra left join referral_commissions rc on rc.referred_user_id=ra.referred_user_id
+      where ra.referrer_user_id=$1 order by ra.attributed_at desc limit 100`, [uid])).rows;
+  return {
+    referral_code: code,
+    program: program ? { enabled: true, commission_bps: program.commission_bps, reward_basis: program.reward_basis, currency: program.currency } :
+      { enabled: false, commission_bps: null, reward_basis: 'first_settled_membership_payment', currency: null },
+    summary: { referred_count: totals.referred_count, qualified_count: totals.qualified_count, earned_by_currency: earned },
+    referrals,
+  };
+}));
 user.get('/me/eligibility', requireAuth, h(async (req) => {
   const uid = req.auth!.userId;
   const actions: Record<string, any> = {};
@@ -290,9 +364,16 @@ user.get('/me/rewards', requireAuth, h(async (req) => {
   const payoutProgress = mk?.payout_minimum_minor != null
     ? (await q(
         `select
-           coalesce(sum(amount_minor) filter (where awarded_at >= now() - interval '7 days'), 0)::bigint as last_7_days_minor,
-           coalesce(sum(amount_minor) filter (where awarded_at >= now() - interval '14 days'), 0)::bigint as last_14_days_minor
-           from reward_awards where user_id=$1 and currency=$2`,
+           coalesce(sum(amount_minor) filter (where credited_at >= now() - interval '7 days'), 0)::bigint as last_7_days_minor,
+           coalesce(sum(amount_minor) filter (where credited_at >= now() - interval '14 days'), 0)::bigint as last_14_days_minor
+           from (
+             select currency, amount_minor, awarded_at as credited_at
+               from reward_awards where user_id=$1
+             union all
+             select currency, amount_minor, credited_at
+               from referral_commissions where referrer_user_id=$1
+           ) earned
+          where currency=$2`,
         [uid, primary],
       )).rows[0]
     : null;

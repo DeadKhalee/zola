@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'account_screen.dart';
 import 'membership_screen.dart';
 import 'rewards_screen.dart';
+import 'referrals_screen.dart';
 import 'tasks_screen.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
@@ -19,15 +20,17 @@ class _HomeShellState extends State<HomeShell> {
     TasksScreen(onOpenAccount: _openAccount),
     const RewardsScreen(),
     const MembershipScreen(),
+    const ReferralsScreen(),
     const AccountScreen(),
   ];
 
-  void _openAccount() => setState(() => _index = 3);
-  static const _labels = ['Explore', 'Rewards', 'Membership', 'Account'];
+  void _openAccount() => setState(() => _index = 4);
+  static const _labels = ['Explore', 'Rewards', 'Membership', 'Referrals', 'Account'];
   static const _icons = [
     Icons.explore_outlined,
     Icons.account_balance_wallet_outlined,
     Icons.workspace_premium_outlined,
+    Icons.group_add_outlined,
     Icons.person_outline_rounded,
   ];
 
@@ -45,7 +48,7 @@ class _HomeShellState extends State<HomeShell> {
             _TopBar(
               title: _labels[_index],
               wide: wide,
-              onAccount: () => setState(() => _index = 3),
+              onAccount: () => setState(() => _index = 4),
             ),
             Expanded(
               child: Align(
@@ -70,6 +73,7 @@ class _HomeShellState extends State<HomeShell> {
                   NavigationDestination(icon: Icon(Icons.explore_outlined), selectedIcon: Icon(Icons.explore), label: 'Explore'),
                   NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'Rewards'),
                   NavigationDestination(icon: Icon(Icons.workspace_premium_outlined), selectedIcon: Icon(Icons.workspace_premium), label: 'Membership'),
+                  NavigationDestination(icon: Icon(Icons.group_add_outlined), selectedIcon: Icon(Icons.groups_rounded), label: 'Referrals'),
                   NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'Account'),
                 ],
               ),
@@ -83,11 +87,12 @@ class _DesktopNavigation extends StatelessWidget {
   final ValueChanged<int> onSelect;
   const _DesktopNavigation({required this.selected, required this.onSelect});
 
-  static const labels = ['Explore', 'Rewards', 'Membership', 'Account'];
+  static const labels = ['Explore', 'Rewards', 'Membership', 'Referrals', 'Account'];
   static const icons = [
     Icons.explore_outlined,
     Icons.account_balance_wallet_outlined,
     Icons.workspace_premium_outlined,
+    Icons.group_add_outlined,
     Icons.person_outline_rounded,
   ];
 
@@ -133,7 +138,7 @@ class _DesktopNavigation extends StatelessWidget {
               child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Icon(Icons.verified_outlined, color: ZolaPalette.brass, size: 18),
                 SizedBox(width: 9),
-                Expanded(child: Text('Rewards are tied to verified tasks and campaign funding.', style: TextStyle(color: Colors.white, fontSize: 11, height: 1.4))),
+                Expanded(child: Text('Task rewards require verification; referral rewards require a settled first membership payment.', style: TextStyle(color: Colors.white, fontSize: 11, height: 1.4))),
               ]),
             ),
           ]),

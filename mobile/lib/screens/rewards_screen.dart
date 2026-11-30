@@ -73,7 +73,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
                 const ZolaPageIntro(
                   eyebrow: 'Your earnings',
                   title: 'Rewards',
-                  subtitle: 'Only verified tasks create rewards. Every balance is shown in its original currency.',
+                  subtitle: 'Task rewards follow verification; referral rewards follow settled membership payments. Each balance stays in its original currency.',
                 ),
                 _BalanceCard(
                   available: available,
@@ -98,7 +98,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
                   const ZolaEmptyState(
                     icon: Icons.receipt_long_outlined,
                     title: 'Your history starts here',
-                    detail: 'Verified task rewards and payout updates will be recorded here.',
+                    detail: 'Verified task rewards, settled referral commissions, and payout updates will be recorded here.',
                   ),
                 for (final entry in entries) _LedgerEntry(entry: entry as Map<String, dynamic>, label: _label(entry)),
               ],
@@ -109,6 +109,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
 
   String _label(Map<String, dynamic> entry) => switch (entry['type']) {
         'reward_award' => 'Task reward',
+        'referral_commission' => 'Referral commission',
         'payout_reserve' => 'Payout requested',
         'payout_failed' => 'Payout failed — returned to balance',
         'payout_settled' => 'Payout completed',
@@ -135,7 +136,7 @@ class _PayoutProgressCard extends StatelessWidget {
           Text('Progress toward payout minimum', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 5),
           const Text(
-            'Rolling progress based on verified rewards in your payout currency. These are planning markers, not promised earnings; task supply, verification, and campaign budgets affect actual rewards.',
+            'Rolling progress based on credited rewards in your payout currency. These are planning markers, not promised earnings; task supply, verification, and campaign budgets affect actual rewards.',
             style: TextStyle(color: ZolaPalette.muted, fontSize: 11, height: 1.45),
           ),
           const SizedBox(height: 15),
@@ -184,7 +185,7 @@ class _ProgressTarget extends StatelessWidget {
         ),
       ),
       const SizedBox(height: 5),
-      Text(Money(actual, currency).format() + ' verified in this period',
+      Text(Money(actual, currency).format() + ' credited in this period',
           style: const TextStyle(color: ZolaPalette.muted, fontSize: 11)),
     ]);
   }

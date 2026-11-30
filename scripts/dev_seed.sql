@@ -36,3 +36,13 @@ values
    1000000000, 'MWK', 'one_time', 30, 'No automatic renewal.', 'Access continues until the 30-day term ends.', 'Refunds follow the applicable provider and local consumer rules.', 'MW', now())
 on conflict (code, version) do nothing;
 
+
+-- DEVELOPMENT ONLY. Enables a local sandbox preview of one-time referral commissions.
+-- Production migrations do not create an active referral program; launch requires genuine legal approval.
+insert into public.referral_programs
+  (country_code, currency, version, state, commission_bps, reward_basis, legal_review_ref, approval_ticket,
+   reviewed_at, approved_by, proposed_by)
+values
+  ('MW','MWK',1,'active',2500,'first_settled_membership_payment','DEV-ONLY','DEV-ONLY',now(),
+   '00000000-0000-0000-0000-0000000000a1','00000000-0000-0000-0000-0000000000a2')
+on conflict (country_code, currency, version) do nothing;
