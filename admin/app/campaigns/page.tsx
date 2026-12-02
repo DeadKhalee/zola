@@ -10,7 +10,7 @@ const pause = async (fd: FormData) => { 'use server'; await run(() => post(`/adm
 void act;
 
 export default async function Campaigns() {
-  const [advs, versions, subs] = await Promise.all([get('/admin/advertisers?status=pending'), get('/admin/campaign-versions?status=submitted'), get('/admin/submissions?status=needs_review')]);
+  const [advs, versions] = await Promise.all([get('/admin/advertisers?status=pending'), get('/admin/campaign-versions?status=submitted')]);
   return (
     <Shell title="Advertisers & campaigns">
       <Card title="Advertiser KYB queue">
@@ -25,7 +25,6 @@ export default async function Campaigns() {
         <form action={publish as any} className="row"><input name="id" placeholder="Campaign id" required /><input name="reason" placeholder="Reason" required minLength={3} /><button>Publish (needs settled funds)</button></form>
         <form action={pause as any} className="row"><input name="id" placeholder="Campaign id" required /><input name="reason" placeholder="Reason" required minLength={3} /><button>Pause</button></form>
       </Card>
-      <Card title="Task submissions needing manual review"><Table rows={subs} /></Card>
     </Shell>
   );
 }

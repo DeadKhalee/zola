@@ -207,11 +207,20 @@ user.post('/identity/sessions', requireAuth, h(async (req) => {
   if (!provider || provider.code === 'mock') {
     throw new AppError('IDENTITY_PROVIDER_UNAVAILABLE', 503, 'No approved identity provider is connected for this market yet.');
   }
-  // The server decides the workflow/document types; the client never chooses them.
-  const s = await provider.createKycSession({ userId: uid, countryCode: p.country_code });
-  if (!open) {
-    await q(`insert into kyc_cases (user_id, country_code, provider_code, provider_case_ref, status) values ($1,$2,$3,$4,'pending')`, [uid, p.country_code, provider.code, s.caseRef]);
+  // Resume the existing provider case instead of silently creating an unlinked case.
+  // The provider owns document collection and decides which documents are accepted.
+  if (open) {
+    if (!provider.resumeKycSession) {
+      throw new AppError('IDENTITY_SESSION_RESUME_UNAVAILABLE', 503, 'Your current identity check cannot be resumed here. Please contact support before starting another check.');
+    }
+    const session = await provider.resumeKycSession({ userId: uid, countryCode: p.country_code, caseRef: open.provider_case_ref });
+    if (!session.sessionUrl.startsWith('https://')) throw new AppError('IDENTITY_PROVIDER_RESPONSE_INVALID', 502, 'The identity provider returned an invalid secure session.');
+    return { provider: provider.code, session_url: session.sessionUrl, status: 'pending' };
   }
+
+  const s = await provider.createKycSession({ userId: uid, countryCode: p.country_code });
+  if (!s.sessionUrl.startsWith('https://')) throw new AppError('IDENTITY_PROVIDER_RESPONSE_INVALID', 502, 'The identity provider returned an invalid secure session.');
+  await q(`insert into kyc_cases (user_id, country_code, provider_code, provider_case_ref, status) values ($1,$2,$3,$4,'pending')`, [uid, p.country_code, provider.code, s.caseRef]);
   return { provider: provider.code, session_url: s.sessionUrl, status: 'pending' };
 }));
 
@@ -498,16 +507,118 @@ user.post('/memberships/:id/cancel', requireAuth, h(async (req) => {
 }));
 
 // ---------------------------------------------------------------- notifications, support, data requests (FR-14)
-user.get('/me/notifications', requireAuth, h(async (req) => (await q(`select id, template_code, related_resource_type, related_resource_id, state, queued_at from notifications where user_id=$1 order by queued_at desc limit 50`, [req.auth!.userId])).rows));
+const NOTIFICATION_COPY: Record<string, { title: string; body: string; destination: string }> = {
+  task_rejected: { title: 'Task decision', body: 'This task was not approved. You can contact support if you need help understanding the decision.', destination: 'support' },
+  reward_posted: { title: 'Reward added', body: 'Your verified task reward has been added to your rewards balance.', destination: 'rewards' },
+  payout_paid: { title: 'Payout confirmed', body: 'Your payout was confirmed by the payment provider.', destination: 'rewards' },
+  payout_failed: { title: 'Payout needs attention', body: 'Your payout could not be completed. Review your rewards page or contact support.', destination: 'rewards' },
+  payout_returned: { title: 'Payout returned', body: 'The payment provider returned your payout. The balance is available again.', destination: 'rewards' },
+  payout_cancelled: { title: 'Payout cancelled', body: 'Your payout request was cancelled.', destination: 'rewards' },
+  identity_approved: { title: 'Identity confirmed', body: 'Your identity check is approved. Task access still depends on your country and account eligibility.', destination: 'account' },
+  identity_rejected: { title: 'Identity check update', body: 'We could not confirm your identity. Check your account for the next step or contact support.', destination: 'account' },
+  identity_more_information: { title: 'More identity information needed', body: 'Continue your secure identity check with the verification provider.', destination: 'account' },
+  identity_expired: { title: 'Identity check expired', body: 'Start a new secure identity check when you are ready.', destination: 'account' },
+  identity_restricted: { title: 'Identity check update', body: 'Your case needs specialist review. Contact support if you need an update.', destination: 'support' },
+  identity_in_review: { title: 'Identity check in review', body: 'Your identity case needs additional review. We will update you when it is complete.', destination: 'account' },
+  support_reply: { title: 'Support replied', body: 'There is a new reply to your support request.', destination: 'support' },
+};
+
+user.get('/me/notifications', requireAuth, h(async (req) => {
+  const uid = req.auth!.userId;
+  const [rows, count] = await Promise.all([
+    q(`select id, template_code, related_resource_type, related_resource_id, state, queued_at
+          from notifications where user_id=$1 order by queued_at desc limit 100`, [uid]),
+    q(`select count(*)::int as unread_count from notifications where user_id=$1 and state <> 'read'`, [uid]),
+  ]);
+  const items = rows.rows.map((row) => ({
+    ...row,
+    ...(NOTIFICATION_COPY[row.template_code] ?? { title: 'Zola update', body: 'You have a new update in your account.', destination: 'inbox' }),
+  }));
+  return { items, unread_count: count.rows[0]?.unread_count ?? 0 };
+}));
+
+user.post('/me/notifications/read-all', requireAuth, h(async (req) => {
+  const result = await q(`update notifications set state='read' where user_id=$1 and state <> 'read'`, [req.auth!.userId]);
+  return { marked_read: result.rowCount ?? 0 };
+}));
+
+user.post('/me/notifications/:id/read', requireAuth, h(async (req) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const uid = req.auth!.userId;
+  const result = await q(`update notifications set state='read' where id=$1 and user_id=$2 returning id`, [id, uid]);
+  if (!result.rowCount) {
+    const existing = await q(`select id from notifications where id=$1 and user_id=$2`, [id, uid]);
+    if (!existing.rowCount) throw new AppError('NOT_FOUND', 404, 'Notification not found.');
+  }
+  return { id, state: 'read' };
+}));
+
+const supportBody = z.string().trim().min(1).max(4000);
 
 user.post('/support/cases', requireAuth, h(async (req, res) => {
-  const b = z.object({ category: z.enum(['payout', 'task', 'kyc', 'membership', 'complaint', 'appeal', 'other']), subject: z.string().min(3).max(200), related_resource_type: z.string().max(40).optional(), related_resource_id: z.string().uuid().optional() }).parse(req.body);
-  const r = await q(`insert into support_cases (user_id, category, subject, related_resource_type, related_resource_id, due_at) values ($1,$2,$3,$4,$5, now() + interval '3 days') returning id, state, due_at`,
-    [req.auth!.userId, b.category, b.subject, b.related_resource_type ?? null, b.related_resource_id ?? null]);
+  const b = z.object({
+    category: z.enum(['payout', 'task', 'kyc', 'membership', 'complaint', 'appeal', 'other']),
+    subject: z.string().trim().min(3).max(160),
+    message: supportBody,
+  }).parse(req.body);
+  const result = await tx(async (c) => {
+    const ticket = (await c.query(
+      `insert into support_cases (user_id, category, subject, due_at)
+       values ($1,$2,$3,now() + interval '3 days') returning id, state, due_at, opened_at`,
+      [req.auth!.userId, b.category, b.subject],
+    )).rows[0];
+    await c.query(
+      `insert into support_messages (case_id, sender_type, sender_id, visibility, body)
+       values ($1,'user',$2,'public',$3)`,
+      [ticket.id, req.auth!.userId, b.message],
+    );
+    return ticket;
+  });
   res.status(201);
-  return r.rows[0];
+  return result;
 }));
-user.get('/me/support', requireAuth, h(async (req) => (await q(`select id, category, priority, state, subject, opened_at, due_at, resolved_at from support_cases where user_id=$1 order by opened_at desc limit 50`, [req.auth!.userId])).rows));
+
+user.get('/me/support', requireAuth, h(async (req) => (await q(
+  `select c.id, c.category, c.priority, c.state, c.subject, c.opened_at, c.due_at, c.resolved_at,
+          last_message.body as last_message, last_message.created_at as last_message_at
+     from support_cases c
+     left join lateral (
+       select body, created_at from support_messages
+        where case_id=c.id and visibility='public' order by created_at desc limit 1
+     ) last_message on true
+    where c.user_id=$1 order by c.opened_at desc limit 50`, [req.auth!.userId])).rows));
+
+user.get('/me/support/:id', requireAuth, h(async (req) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const uid = req.auth!.userId;
+  const ticket = (await q(
+    `select id, category, priority, state, subject, opened_at, due_at, resolved_at
+       from support_cases where id=$1 and user_id=$2`, [id, uid])).rows[0];
+  if (!ticket) throw new AppError('NOT_FOUND', 404, 'Support request not found.');
+  const messages = (await q(
+    `select id, sender_type, body, created_at from support_messages
+       where case_id=$1 and visibility='public' order by created_at asc, id asc`, [id])).rows;
+  return { case: ticket, messages };
+}));
+
+user.post('/me/support/:id/messages', requireAuth, h(async (req) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ message: supportBody }).parse(req.body).message;
+  const uid = req.auth!.userId;
+  return tx(async (c) => {
+    const ticket = (await c.query(
+      `select id, state from support_cases where id=$1 and user_id=$2 for update`, [id, uid])).rows[0];
+    if (!ticket) throw new AppError('NOT_FOUND', 404, 'Support request not found.');
+    if (ticket.state === 'closed') throw new AppError('INVALID_STATE', 409, 'This request is closed. Open a new request if you still need help.');
+    const result = (await c.query(
+      `insert into support_messages (case_id, sender_type, sender_id, visibility, body)
+       values ($1,'user',$2,'public',$3) returning id, created_at`, [id, uid, body])).rows[0];
+    if (ticket.state === 'resolved' || ticket.state === 'waiting_user') {
+      await c.query(`update support_cases set state='open', resolved_at=null where id=$1`, [id]);
+    }
+    return result;
+  });
+}));
 
 user.post('/me/data-requests', requireAuth, h(async (req, res) => {
   const b = z.object({ type: z.enum(['export', 'correction', 'deletion']), detail: z.string().max(500).optional() }).parse(req.body);

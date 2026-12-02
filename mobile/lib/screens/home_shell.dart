@@ -4,6 +4,9 @@ import 'membership_screen.dart';
 import 'rewards_screen.dart';
 import 'referrals_screen.dart';
 import 'tasks_screen.dart';
+import 'notifications_screen.dart';
+import 'support_screen.dart';
+import '../core/api_client.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
 
@@ -15,6 +18,41 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  int _unreadCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshUnread();
+  }
+
+  Future<void> _refreshUnread() async {
+    try {
+      final inbox = await ApiClient.instance.get('/me/notifications') as Map<String, dynamic>;
+      if (mounted) setState(() => _unreadCount = (inbox['unread_count'] as num?)?.toInt() ?? 0);
+    } catch (_) {}
+  }
+
+  void _openInbox() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => NotificationsScreen(onOpen: _openNotificationDestination))).then((_) => _refreshUnread());
+  }
+
+  void _openSupport() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HelpSupportScreen())).then((_) => _refreshUnread());
+  }
+
+  void _openNotificationDestination(String destination, String? resourceId) {
+    if (!mounted) return;
+    if (destination == 'support') {
+      if (resourceId != null && resourceId.isNotEmpty) {
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SupportCaseScreen(caseId: resourceId))).then((_) => _refreshUnread());
+      } else {
+        _openSupport();
+      }
+      return;
+    }
+    setState(() => _index = destination == 'rewards' ? 1 : destination == 'account' ? 4 : _index);
+  }
 
   late final List<Widget> _pages = [
     TasksScreen(onOpenAccount: _openAccount),
@@ -49,6 +87,9 @@ class _HomeShellState extends State<HomeShell> {
               title: _labels[_index],
               wide: wide,
               onAccount: () => setState(() => _index = 4),
+              onNotifications: _openInbox,
+              onSupport: _openSupport,
+              unreadCount: _unreadCount,
             ),
             Expanded(
               child: Align(
@@ -180,7 +221,10 @@ class _TopBar extends StatelessWidget {
   final String title;
   final bool wide;
   final VoidCallback onAccount;
-  const _TopBar({required this.title, required this.wide, required this.onAccount});
+  final VoidCallback onNotifications;
+  final VoidCallback onSupport;
+  final int unreadCount;
+  const _TopBar({required this.title, required this.wide, required this.onAccount, required this.onNotifications, required this.onSupport, required this.unreadCount});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -207,7 +251,25 @@ class _TopBar extends StatelessWidget {
           Text(title, style: Theme.of(context).textTheme.titleMedium),
           const Spacer(),
           if (wide) ZolaStatusPill(label: 'Verified work. Transparent rewards.', positive: true),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Inbox',
+            onPressed: onNotifications,
+            style: IconButton.styleFrom(backgroundColor: ZolaPalette.canvas),
+            icon: Badge(
+              isLabelVisible: unreadCount > 0,
+              label: Text(unreadCount > 9 ? '9+' : unreadCount.toString()),
+              child: const Icon(Icons.notifications_none_rounded, color: ZolaPalette.forest),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: 'Help & support',
+            onPressed: onSupport,
+            style: IconButton.styleFrom(backgroundColor: ZolaPalette.canvas),
+            icon: const Icon(Icons.help_outline_rounded, color: ZolaPalette.forest),
+          ),
+          const SizedBox(width: 4),
           IconButton(
             tooltip: 'Account',
             onPressed: onAccount,

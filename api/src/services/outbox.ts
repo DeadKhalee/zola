@@ -13,8 +13,8 @@ async function handle(ev: any) {
     case 'webhook.process': return processWebhookEvent(p.event_id);
     case 'notification.send':
       // in-app record; email/SMS/push dispatch attaches here (no sensitive identity/financial data in payloads)
-      await q(`insert into notifications (user_id, template_code, related_resource_type, related_resource_id, state, sent_at)
-               values ($1,$2,$3,$4,'sent',now())`, [p.user_id, p.template, p.resource_type ?? null, p.resource_id ?? null]);
+      await q(`insert into notifications (user_id, template_code, related_resource_type, related_resource_id, state, sent_at, source_event_id)
+               values ($1,$2,$3,$4,'sent',now(),$5) on conflict (source_event_id) where source_event_id is not null do nothing`, [p.user_id, p.template, p.resource_type ?? null, p.resource_id ?? null, ev.id]);
       return;
     default:
       console.warn(JSON.stringify({ level: 'warn', msg: 'unknown outbox event', type: ev.event_type }));

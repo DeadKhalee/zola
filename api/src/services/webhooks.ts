@@ -30,16 +30,25 @@ async function dispatch(c: any, ev: any): Promise<'ok' | 'ignored'> {
       await applyProviderPayoutStatus(c, d.payout_id, d.status, { providerTxnRef: d.provider_txn_ref, settled: d.settled, failureCode: d.failure_code, evidence: `webhook:${ev.provider_code}:${ev.provider_event_id}` });
       return 'ok';
     case 'kyc.status': {
-      const row = (await c.query(`select id, status, reviewer_id from kyc_cases where provider_code=$1 and provider_case_ref=$2 for update`, [ev.provider_code, d.case_ref])).rows[0];
+      const row = (await c.query(`select id, user_id, status, reviewer_id from kyc_cases where provider_code=$1 and provider_case_ref=$2 for update`, [ev.provider_code, d.case_ref])).rows[0];
       if (!row) return 'ignored';
       if (row.reviewer_id && ['approved', 'rejected'].includes(row.status)) return 'ignored';   // staff decision stands
       // provider-led, but high-risk approvals go to a human (enhanced due diligence)
       const status = d.status === 'approved' && d.risk_tier === 'high' ? 'escalated' : d.status;
+      const statusChanged = row.status !== status;
       await c.query(
         `update kyc_cases set status=$2, risk_tier=coalesce($3,risk_tier), document_type=coalesce($4,document_type), name_match=coalesce($5,name_match),
                 liveness_result=coalesce($6,liveness_result), expires_at=$7, decision_reason_safe=$8,
                 decided_at = case when $2 in ('approved','rejected','expired') then now() else decided_at end
           where id=$1`, [row.id, status, d.risk_tier ?? null, d.document_type ?? null, d.name_match ?? null, d.liveness_result ?? null, d.expires_at ?? null, d.reason_safe ?? null]);
+      if (!statusChanged) return 'ok'; // metadata may change, but repeated status keeps the inbox quiet
+      const template = status === 'approved' ? 'identity_approved'
+        : status === 'rejected' ? 'identity_rejected'
+          : status === 'more_information' ? 'identity_more_information'
+            : status === 'expired' ? 'identity_expired'
+              : status === 'restricted' ? 'identity_restricted' : 'identity_in_review';
+      await c.query("select outbox_enqueue('notification.send','kyc_case',$1,$2::jsonb,$3)",
+        [row.id, JSON.stringify({ user_id: row.user_id, template, resource_type: 'kyc_case', resource_id: row.id }), 'notify:kyc:' + ev.id]);
       return 'ok';
     }
     case 'task.completed': {

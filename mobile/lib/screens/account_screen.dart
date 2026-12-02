@@ -63,26 +63,14 @@ class _AccountScreenState extends State<AccountScreen> {
       if (!mounted) return;
 
       final uri = Uri.tryParse(rawUrl);
-      if (provider != 'mock' && uri != null && uri.scheme == 'https') {
-        final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-        if (!opened && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('We could not open the verification page. Please try again.')),
-          );
-        }
-      } else {
-        await showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-            icon: const Icon(Icons.shield_outlined, color: ZolaPalette.forest, size: 30),
-            title: const Text('Verification demo'),
-            content: const Text(
-              'Your identity check is set to pending in this development build. A live identity provider is not connected yet, so do not submit real identity documents here.',
-            ),
-            actions: [
-              FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Understood')),
-            ],
-          ),
+      if (provider == 'mock' || uri == null || uri.scheme != 'https') {
+        throw Exception('A secure verification session is not available. No identity documents were submitted. Please contact support.');
+      }
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (opened) await _refresh();
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('We could not open the verification page. Please try again.')),
         );
       }
     } catch (e) {
@@ -463,6 +451,22 @@ class _IdentityCard extends StatelessWidget {
         ]),
         const SizedBox(height: 12),
         Text(_message, style: Theme.of(context).textTheme.bodyMedium),
+        if (status != 'approved' && verificationAvailable) ...[
+          const SizedBox(height: 13),
+          const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(Icons.checklist_rounded, size: 17, color: ZolaPalette.forest),
+            SizedBox(width: 8),
+            Expanded(child: Text(
+              'Have your National ID or passport ready. The secure provider will show which documents are accepted in your country.',
+              style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.4),
+            )),
+          ]),
+          const SizedBox(height: 8),
+          const Text(
+            'Your documents are sent directly to the provider. Zola does not collect identity photos in this app.',
+            style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.4),
+          ),
+        ],
         if (_canStart) ...[
           const SizedBox(height: 17),
           SizedBox(

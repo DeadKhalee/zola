@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-const NAV = [['/', 'Overview'], ['/markets', 'Markets'], ['/kyc', 'KYC'], ['/campaigns', 'Campaigns'], ['/payouts', 'Payouts'], ['/reconciliation', 'Reconciliation'], ['/finance', 'Finance'], ['/risk', 'Risk'], ['/audit', 'Audit'], ['/roles', 'Roles']];
+const NAV = [['/', 'Overview'], ['/markets', 'Markets'], ['/kyc', 'KYC'], ['/campaigns', 'Campaigns'], ['/submissions', 'Submissions'], ['/support', 'Support'], ['/payouts', 'Payouts'], ['/reconciliation', 'Reconciliation'], ['/finance', 'Finance'], ['/risk', 'Risk'], ['/audit', 'Audit'], ['/roles', 'Roles']];
 
 export function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (

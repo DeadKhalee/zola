@@ -9,3 +9,55 @@ table { border-collapse:collapse; width:100%; } th,td { text-align:left; padding
 input,select,textarea { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
 form.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; } button { font:inherit; padding:6px 12px; border-radius:6px; border:0; background:var(--accent); color:#fff; cursor:pointer; }
 button.link { background:none; color:var(--muted); padding:4px 8px; text-align:left; } .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+
+/* Task submission review */
+.page-intro { color:var(--muted); margin:-12px 0 18px; max-width:760px; }
+.filter-row { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
+.filter-chip { color:var(--fg); text-decoration:none; padding:7px 12px; border:1px solid var(--line); border-radius:999px; background:var(--card); }
+.filter-chip:hover, .filter-chip.active { border-color:var(--accent); color:var(--accent); }
+.small { font-size:12px; margin-top:3px; text-transform:capitalize; }
+.status-tag { display:inline-block; border:1px solid var(--line); border-radius:999px; padding:3px 9px; font-size:12px; font-weight:650; white-space:nowrap; }
+.status-needs_review { color:#9a6700; border-color:#d7a440; }
+.status-verification_pending, .status-submitted { color:var(--muted); }
+.status-verified { color:var(--accent); border-color:var(--accent); }
+.status-rejected { color:var(--err); border-color:var(--err); }
+.text-link { color:var(--accent); font-weight:650; text-decoration:none; }
+.text-link:hover { text-decoration:underline; }
+.empty-state { color:var(--muted); padding:12px 0; }
+.review-heading { display:flex; align-items:center; justify-content:space-between; gap:24px; padding:16px 0 20px; }
+.review-heading h2 { margin:12px 0 2px; font-size:24px; }
+.review-heading p { margin:0; }
+.review-reward { display:flex; flex-direction:column; gap:3px; text-align:right; }
+.review-reward b { font-size:20px; }
+.detail-grid { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr); gap:14px; }
+.prose { white-space:pre-wrap; line-height:1.7; }
+.meta-list { display:grid; grid-template-columns:minmax(110px,auto) 1fr; gap:8px 12px; margin:0; font-size:13px; }
+.meta-list dt { color:var(--muted); }
+.meta-list dd { margin:0; overflow-wrap:anywhere; }
+.mono { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; }
+.evidence { max-height:460px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 0; padding:14px; border:1px solid var(--line); border-radius:8px; background:var(--bg); font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace; }
+.decision-form { display:grid; gap:8px; max-width:760px; }
+.decision-form label { font-weight:650; }
+.decision-form textarea { resize:vertical; width:100%; }
+.decision-buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:6px; }
+.button-danger { background:#b42318; }
+.button-danger:hover { filter:brightness(1.1); }
+@media (max-width:760px) {
+  .shell { grid-template-columns:1fr; }
+  nav { flex-direction:row; flex-wrap:wrap; border-right:0; border-bottom:1px solid var(--line); }
+  main { padding:16px; }
+  .detail-grid { grid-template-columns:1fr; }
+  .review-heading { align-items:flex-start; flex-direction:column; }
+  .review-reward { text-align:left; }
+}
+/* Support case handling */
+.conversation-list { display:grid; gap:12px; }
+.conversation-message { padding:12px 14px; border:1px solid var(--line); border-radius:9px; background:var(--bg); }
+.message-staff { border-left:3px solid var(--accent); }
+.message-meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 16px; font-size:12px; color:var(--muted); }
+.conversation-message .prose { margin:8px 0 0; overflow-wrap:anywhere; }
+.support-reply-form { margin-top:18px; padding-top:16px; border-top:1px solid var(--line); }
+.support-reply-form textarea { min-height:120px; }
+.case-open { color:#9a6700; border-color:#d7a440; }
+.case-resolved, .case-closed { color:var(--muted); }
+.case-in_progress { color:var(--accent); border-color:var(--accent); }

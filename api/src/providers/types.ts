@@ -25,6 +25,7 @@ export interface PaymentProvider {
   createFundingSession(req: { intentRef: string; amountMinor: number; currency: string; advertiserId: string }): Promise<{ checkoutUrl: string }>;
   createMembershipCheckout(req: { paymentId: string; amountMinor: number; currency: string; userId: string }): Promise<{ checkoutUrl: string }>;
   createKycSession(req: { userId: string; countryCode: string }): Promise<{ caseRef: string; sessionUrl: string }>;
+  resumeKycSession?(req: { userId: string; countryCode: string; caseRef: string }): Promise<{ sessionUrl: string }>;
   registerDestination(req: { userId: string; countryCode: string; type: 'mobile_money' | 'bank_account' | 'wallet'; accountRef: string; legalName: string }):
     Promise<{ token: string; maskedLabel: string; holderNameMatch: 'match' | 'partial' | 'mismatch'; verified: boolean }>;
 }

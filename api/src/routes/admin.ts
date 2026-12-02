@@ -146,6 +146,14 @@ admin.post('/kyc/cases/:id/decision', ...act({ roles: ROLES.kyc, action: 'kyc.de
               expires_at = case when $2='approved' then now() + make_interval(months => $7) else expires_at end,
               next_review_at = case when $2='approved' then now() + make_interval(months => $7) else next_review_at end where id=$1`,
       [id, status, reviewer, second, b.decision_code, b.safe_reason ?? null, b.valid_months]);
+    if (status !== k.status) {
+      const template = status === 'approved' ? 'identity_approved'
+        : status === 'rejected' ? 'identity_rejected'
+          : status === 'more_information' ? 'identity_more_information'
+            : status === 'restricted' ? 'identity_restricted' : 'identity_in_review';
+      await c.query("select outbox_enqueue('notification.send','kyc_case',$1,$2::jsonb,$3)",
+        [id, JSON.stringify({ user_id: k.user_id, template, resource_type: 'kyc_case', resource_id: id }), 'notify:identity:staff:' + id + ':' + req.id]);
+    }
     return { resourceId: id, before: { status: k.status }, after: { status }, result: { status } };
   }));
 
@@ -210,20 +218,63 @@ admin.post('/campaigns/:id/pause', ...act({ roles: [...ROLES.campaign, ...ROLES.
 }));
 
 // ============================================================ task submissions (manual review)
-admin.get('/submissions', ...read(ROLES.campaign, async (req) => (await q(
-  `select s.id, s.assignment_id, s.status, s.reason_code, s.submitted_at, a.campaign_id from task_submissions s join task_assignments a on a.id = s.assignment_id
-    where s.status = $1 order by s.submitted_at limit 100`, [req.query.status ?? 'needs_review'])).rows));
+admin.get('/submissions', ...read(ROLES.campaign, async (req) => {
+  const status = z.enum(['submitted', 'verification_pending', 'needs_review', 'verified', 'rejected'])
+    .default('needs_review').parse(req.query.status);
+  return (await q(
+    `select s.id, s.assignment_id, s.status, s.reason_code, s.submitted_at,
+            a.campaign_id, a.country_code, a.reward_amount_minor, a.reward_currency, cur.minor_exponent as reward_currency_exponent,
+            v.title, v.task_type, adv.legal_name as advertiser
+       from task_submissions s
+       join task_assignments a on a.id = s.assignment_id
+       join campaigns c on c.id = a.campaign_id
+       join campaign_versions v on v.id = a.version_id
+       join currencies cur on cur.code = a.reward_currency
+       join advertisers adv on adv.id = c.advertiser_id
+      where s.status = $1
+      order by s.submitted_at asc limit 100`, [status])).rows;
+}));
 
 admin.get('/submissions/:id', ...read(ROLES.campaign, async (req) => {
-  const r = (await q(`select s.*, v.criteria_json from task_submissions s join task_assignments a on a.id=s.assignment_id join campaign_versions v on v.id=a.version_id where s.id=$1`, [uuid(req.params.id)])).rows[0];
+  const id = uuid(req.params.id);
+  const r = (await q(
+    `select s.id, s.assignment_id, s.user_id, s.submitted_at, s.evidence_refs, s.evidence_hash,
+            s.client_build, s.status, s.verifier_code, s.verifier_ref, s.verification_rule_version,
+            s.reason_code, s.decided_at, s.reviewer_id,
+            a.campaign_id, a.country_code, a.status as assignment_status, a.assigned_at,
+            a.reward_amount_minor, a.reward_currency, cur.minor_exponent as reward_currency_exponent,
+            v.title, v.task_type, v.instructions, v.criteria_json,
+            adv.legal_name as advertiser
+       from task_submissions s
+       join task_assignments a on a.id = s.assignment_id
+       join campaigns c on c.id = a.campaign_id
+       join campaign_versions v on v.id = a.version_id
+       join currencies cur on cur.code = a.reward_currency
+       join advertisers adv on adv.id = c.advertiser_id
+      where s.id = $1`, [id])).rows[0];
   if (!r) throw new AppError('NOT_FOUND', 404, 'Not found.');
+  // Evidence can contain participant data; viewing it is a privileged, audited read.
+  await audit({ query: (t: string, p?: any[]) => q(t, p) } as any, {
+    actor: req.auth!.userId, role: req.staff!.roles.find((role) => ROLES.campaign.includes(role)) ?? req.staff!.roles[0],
+    action: 'submission.evidence.view', resourceType: 'task_submission', resourceId: id, requestId: req.id,
+  });
   return r;
 }));
 
 admin.post('/submissions/:id/decision', ...act({ roles: ROLES.campaign, action: 'submission.decision', resourceType: 'task_submission',
   schema: z.object({ decision: z.enum(['verified', 'rejected']), reason }) }, async ({ c, actor, req }, b) => {
   const id = uuid(req.params.id);
-  const before = (await c.query(`select status from task_submissions where id=$1`, [id])).rows[0];
+  const before = (await c.query(
+    `select s.status, s.verifier_code, s.reason_code, v.task_type
+       from task_submissions s
+       join task_assignments a on a.id = s.assignment_id
+       join campaign_versions v on v.id = a.version_id
+      where s.id = $1
+      for update of s`, [id])).rows[0];
+  if (!before) throw new AppError('NOT_FOUND', 404, 'Not found.');
+  if (before.status !== 'needs_review' || before.task_type !== 'manual_review' || before.verifier_code !== 'manual_queue' || before.reason_code !== 'MANUAL_REVIEW_REQUIRED') {
+    throw new AppError('INVALID_STATE', 409, 'Only submissions routed to manual review can be decided here.');
+  }
   const r = (await c.query(`select * from decide_submission($1,$2,'manual_review',$3,$4,null,'staff',$5,$6)`, [id, b.decision, actor, b.reason.slice(0, 60), actor, req.id])).rows[0];
   return { resourceId: id, before, after: { status: r.status }, result: { status: r.status, reason_code: r.reason_code } };
 }));
@@ -379,10 +430,43 @@ admin.post('/roles/:id/revoke', ...act({ roles: ROLES.super, action: 'role.revok
 }));
 
 admin.get('/support/cases', ...read(ROLES.support, async (req) => (await q(`select id, user_id, category, priority, state, subject, opened_at, due_at from support_cases where ($1::text is null or state=$1) order by due_at limit 100`, [req.query.state ?? null])).rows));
+admin.get('/support/cases/:id', ...read(ROLES.support, async (req) => {
+  const id = uuid(req.params.id);
+  const ticket = (await q("select id, user_id, category, priority, state, subject, opened_at, due_at, resolved_at, related_resource_type, related_resource_id from support_cases where id=$1", [id])).rows[0];
+  if (!ticket) throw new AppError('NOT_FOUND', 404, 'Support case not found.');
+  const messages = (await q("select id, sender_type, sender_id, visibility, body, created_at from support_messages where case_id=$1 order by created_at asc, id asc", [id])).rows;
+  await audit({ query: (t: string, p?: any[]) => q(t, p) } as any, {
+    actor: req.auth!.userId, role: req.staff!.roles[0], action: 'support.case.view', resourceType: 'support_case', resourceId: id, requestId: req.id,
+  });
+  return { case: ticket, messages };
+}));
+
+admin.post('/support/cases/:id/messages', ...act({ roles: ROLES.support, action: 'support.case.reply', resourceType: 'support_case',
+  schema: z.object({ message: z.string().trim().min(1).max(4000), reason: z.string().trim().min(3).max(500).default('support_reply') }) },
+  async ({ c, actor, req }, b) => {
+    const id = uuid(req.params.id);
+    const ticket = (await c.query("select id, user_id, state from support_cases where id=$1 for update", [id])).rows[0];
+    if (!ticket) throw new AppError('NOT_FOUND', 404, 'Support case not found.');
+    if (ticket.state === 'closed') throw new AppError('INVALID_STATE', 409, 'This support case is closed.');
+    const message = (await c.query(
+      "insert into support_messages (case_id, sender_type, sender_id, visibility, body) values ($1,'staff',$2,'public',$3) returning id, created_at",
+      [id, actor, b.message],
+    )).rows[0];
+    await c.query("update support_cases set state='waiting_user', assigned_to=$2, resolved_at=null where id=$1", [id, actor]);
+    await c.query("select outbox_enqueue('notification.send','support_case',$1,$2::jsonb,$3)",
+      [id, JSON.stringify({ user_id: ticket.user_id, template: 'support_reply', resource_type: 'support_case', resource_id: id }), 'notify:support_reply:' + message.id]);
+    return { resourceId: id, before: { state: ticket.state }, after: { state: 'waiting_user' }, result: { state: 'waiting_user', message_id: message.id } };
+  }));
 admin.post('/support/cases/:id/update', ...act({ roles: ROLES.support, action: 'support.case.update', resourceType: 'support_case',
   schema: z.object({ state: z.enum(['in_progress', 'waiting_user', 'resolved', 'closed']), outcome_code: z.string().max(60).optional(), reason }) }, async ({ c, actor, req }, b) => {
-  await c.query(`update support_cases set state=$2, outcome_code=coalesce($3,outcome_code), assigned_to=coalesce(assigned_to,$4), resolved_at = case when $2 in ('resolved','closed') then now() else resolved_at end where id=$1`, [uuid(req.params.id), b.state, b.outcome_code ?? null, actor]);
-  return { resourceId: req.params.id, after: { state: b.state }, result: { state: b.state } };
+  const id = uuid(req.params.id);
+  const before = (await c.query(`select state from support_cases where id=$1 for update`, [id])).rows[0];
+  if (!before) throw new AppError('NOT_FOUND', 404, 'Support case not found.');
+  if (before.state === 'closed') throw new AppError('INVALID_STATE', 409, 'Closed support cases cannot be changed.');
+  await c.query(`update support_cases set state=$2, outcome_code=coalesce($3,outcome_code), assigned_to=coalesce(assigned_to,$4),
+    resolved_at = case when $2 in ('resolved','closed') then coalesce(resolved_at,now()) else null end where id=$1`,
+    [id, b.state, b.outcome_code ?? null, actor]);
+  return { resourceId: id, before, after: { state: b.state }, result: { state: b.state } };
 }));
 
 admin.get('/audit', ...read(ROLES.audit, async (req) => {
