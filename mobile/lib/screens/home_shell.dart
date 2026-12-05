@@ -9,6 +9,7 @@ import 'support_screen.dart';
 import '../core/api_client.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
+import '../widgets/zola_logo_slot.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -140,12 +141,7 @@ class _DesktopNavigation extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 20, 14, 18),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(color: ZolaPalette.brass, borderRadius: BorderRadius.circular(14)),
-                child: const Icon(Icons.spa_rounded, color: ZolaPalette.forest, size: 24),
-              ),
+              const ZolaLogoSlot(size: 42),
               const SizedBox(width: 11),
               const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Zola', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -.5)),
@@ -231,12 +227,7 @@ class _TopBar extends StatelessWidget {
         ),
         child: Row(children: [
           if (!wide) ...[
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(color: ZolaPalette.brassSoft, borderRadius: BorderRadius.circular(12)),
-              child: const Icon(Icons.spa_rounded, color: ZolaPalette.forest, size: 20),
-            ),
+            const ZolaLogoSlot(size: 36, background: ZolaPalette.brassSoft),
             const SizedBox(width: 10),
             const Text('Zola', style: TextStyle(color: ZolaPalette.forest, fontSize: 18, fontWeight: FontWeight.w800)),
             const SizedBox(width: 14),

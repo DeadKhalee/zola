@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/api_client.dart';
+import '../core/explore_assets.dart';
 import '../core/app_preferences.dart';
 import '../core/money.dart';
 import '../core/zola_theme.dart';
@@ -249,18 +250,31 @@ class _TasksScreenState extends State<TasksScreen> {
                   ),
                 if (visibleOpen.isEmpty && open.isNotEmpty)
                   ZolaEmptyState(icon: _savedOnly ? Icons.bookmark_border_rounded : Icons.search_off_rounded, title: _savedOnly ? AppPreferences.instance.text('No saved tasks are available right now', 'Palibe ntchito zosungidwa zomwe zilipo pano') : AppPreferences.instance.text('No tasks match these filters', 'Palibe ntchito zofanana ndi zosankhazi'), detail: AppPreferences.instance.text('Clear the search, choose another category, or check back when saved campaigns are available again.', 'Chotsani mawu osakira, sankhani gulu lina, kapena bwererani kampeni zikapezekanso.')),
-                for (final campaign in visibleOpen)
-                  _CampaignCard(
-                    key: ValueKey(campaign['campaign_id']),
-                    campaign: campaign as Map<String, dynamic>,
-                    onAccepted: _refresh,
-                    canAccept: remainingToday > 0,
-                    requiresIdentity: verificationRequired,
-                    demoOnly: campaign['demo_only'] == true,
-                    onVerify: widget.onOpenAccount,
-                    isSaved: _savedCampaignIds.contains(campaign['campaign_id'].toString()),
-                    onToggleSaved: () => _toggleSaved(campaign['campaign_id'].toString()),
-                  ),
+                LayoutBuilder(builder: (context, constraints) {
+                  final twoColumns = constraints.maxWidth >= 780;
+                  final cardWidth = twoColumns ? (constraints.maxWidth - 14) / 2 : constraints.maxWidth;
+                  return Wrap(
+                    spacing: 14,
+                    runSpacing: 14,
+                    children: [
+                      for (final campaign in visibleOpen)
+                        SizedBox(
+                          width: cardWidth,
+                          child: _CampaignCard(
+                            key: ValueKey(campaign['campaign_id']),
+                            campaign: campaign as Map<String, dynamic>,
+                            onAccepted: _refresh,
+                            canAccept: remainingToday > 0,
+                            requiresIdentity: verificationRequired,
+                            demoOnly: campaign['demo_only'] == true,
+                            onVerify: widget.onOpenAccount,
+                            isSaved: _savedCampaignIds.contains(campaign['campaign_id'].toString()),
+                            onToggleSaved: () => _toggleSaved(campaign['campaign_id'].toString()),
+                          ),
+                        ),
+                    ],
+                  );
+                }),
               ],
             );
           },
@@ -534,69 +548,188 @@ class _CampaignCardState extends State<_CampaignCard> {
   @override
   Widget build(BuildContext context) {
     final campaign = widget.campaign;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ZolaPanel(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(color: ZolaPalette.brassSoft, borderRadius: BorderRadius.circular(14)),
-              child: const Icon(Icons.campaign_outlined, color: ZolaPalette.forest),
+    final title = (campaign['title'] ?? 'Campaign task').toString();
+    final sponsor = (campaign['sponsor'] ?? 'Verified campaign').toString();
+    final taskType = campaign['task_type'] as String? ?? '';
+    final instructions = (campaign['instructions'] ?? '').toString();
+    final imageAsset = ExploreAssets.forCampaign(campaign);
+
+    return ZolaPanel(
+      padding: EdgeInsets.zero,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _CampaignArtwork(
+          assetPath: imageAsset,
+          taskType: taskType,
+          title: title,
+          demoOnly: widget.demoOnly,
+          isSaved: widget.isSaved,
+          onToggleSaved: widget.onToggleSaved,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Sponsored by $sponsor', style: Theme.of(context).textTheme.bodyMedium),
+            if (widget.demoOnly) ...[
+              const SizedBox(height: 9),
+              Text(instructions, style: const TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45)),
+            ],
+            const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1)),
+            Row(children: [
+              const Icon(Icons.schedule_rounded, size: 16, color: ZolaPalette.muted),
+              const SizedBox(width: 6),
+              Text('${campaign['time_limit_minutes']} min', style: Theme.of(context).textTheme.bodyMedium),
+              const Spacer(),
+              Text(widget.demoOnly ? 'DEMO VALUE' : 'IF VERIFIED', style: const TextStyle(color: ZolaPalette.muted, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+              const SizedBox(width: 8),
+              Text(Money.fromJson(campaign['reward']).format(), style: const TextStyle(color: ZolaPalette.forest, fontSize: 17, fontWeight: FontWeight.w800)),
+            ]),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy
+                    ? null
+                    : widget.demoOnly
+                        ? null
+                        : widget.requiresIdentity
+                            ? widget.onVerify
+                            : widget.canAccept
+                                ? _accept
+                                : null,
+                child: _busy
+                    ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface))
+                    : Text(widget.demoOnly ? 'Preview only · no payout' : widget.requiresIdentity ? 'Verify identity to accept' : widget.canAccept ? 'Review task' : 'Daily task limit reached'),
+              ),
             ),
-            const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(campaign['title'] as String, style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 3),
-              Text('Sponsored by ' + (campaign['sponsor'] as String), style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: 6),
-              Text(_taskTypeLabel(campaign['task_type'] as String? ?? ''), style: const TextStyle(color: ZolaPalette.forestSoft, fontSize: 11, fontWeight: FontWeight.w700)),
-            ])),
-            IconButton(tooltip: widget.isSaved ? 'Remove saved task' : 'Save task', onPressed: widget.onToggleSaved, icon: Icon(widget.isSaved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, color: ZolaPalette.forest)),
           ]),
-          if (widget.demoOnly) ...[
-            const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Divider(height: 1)),
-            Text(
-              (campaign['instructions'] ?? '').toString(),
-              style: const TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45),
-            ),
-          ],
-          const Padding(padding: EdgeInsets.symmetric(vertical: 15), child: Divider(height: 1)),
-          Row(children: [
-            const Icon(Icons.schedule_rounded, size: 16, color: ZolaPalette.muted),
-            const SizedBox(width: 6),
-            Text(campaign['time_limit_minutes'].toString() + ' min', style: Theme.of(context).textTheme.bodyMedium),
-            const Spacer(),
-            Text(widget.demoOnly ? 'DEMO VALUE' : 'IF VERIFIED', style: const TextStyle(color: ZolaPalette.muted, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
-            const SizedBox(width: 8),
-            Text(Money.fromJson(campaign['reward']).format(),
-                style: const TextStyle(color: ZolaPalette.forest, fontSize: 17, fontWeight: FontWeight.w800)),
-          ]),
-          const SizedBox(height: 15),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: _busy
-                  ? null
-                  : widget.demoOnly
-                      ? null
-                      : widget.requiresIdentity
-                          ? widget.onVerify
-                          : widget.canAccept
-                              ? _accept
-                              : null,
-              child: _busy
-                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface))
-                  : Text(widget.demoOnly ? 'Preview only · no payout' : widget.requiresIdentity ? 'Verify identity to accept' : widget.canAccept ? 'Review task' : 'Daily task limit reached'),
-            ),
-          ),
-        ]),
-      ),
+        ),
+      ]),
     );
   }
 }
 
+class _CampaignArtwork extends StatelessWidget {
+  final String? assetPath;
+  final String taskType;
+  final String title;
+  final bool demoOnly;
+  final bool isSaved;
+  final VoidCallback onToggleSaved;
+
+  const _CampaignArtwork({
+    required this.assetPath,
+    required this.taskType,
+    required this.title,
+    required this.demoOnly,
+    required this.isSaved,
+    required this.onToggleSaved,
+  });
+
+  IconData get _icon => switch (taskType) {
+        'survey_answers' => Icons.forum_outlined,
+        'manual_review' => Icons.rate_review_outlined,
+        'provider_callback' => Icons.open_in_new_rounded,
+        _ => Icons.campaign_outlined,
+      };
+
+  Widget _placeholder() => Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [ZolaPalette.forestSoft, ZolaPalette.forest],
+          ),
+        ),
+        child: Stack(fit: StackFit.expand, children: [
+          Positioned(
+            top: -44,
+            right: -16,
+            child: Container(
+              width: 170,
+              height: 170,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.withValues(alpha: .08),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 24,
+            bottom: -12,
+            child: Icon(_icon, size: 118, color: Colors.white.withValues(alpha: .13)),
+          ),
+          Positioned(
+            left: 22,
+            top: 30,
+            child: Icon(Icons.auto_awesome_rounded, size: 25, color: ZolaPalette.brass.withValues(alpha: .85)),
+          ),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        child: SizedBox(
+          height: 172,
+          width: double.infinity,
+          child: Stack(fit: StackFit.expand, children: [
+            if (assetPath == null)
+              _placeholder()
+            else
+              Image.asset(assetPath!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _placeholder()),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.black.withValues(alpha: .08), Colors.black.withValues(alpha: .68)],
+                ),
+              ),
+            ),
+            Positioned(
+              top: 12,
+              left: 14,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: demoOnly ? ZolaPalette.brass : Colors.white.withValues(alpha: .94),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  demoOnly ? 'SAMPLE PREVIEW' : _taskTypeLabel(taskType).toUpperCase(),
+                  style: const TextStyle(color: ZolaPalette.forest, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: .8),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 7,
+              right: 8,
+              child: IconButton.filled(
+                tooltip: isSaved ? 'Remove saved task' : 'Save task',
+                onPressed: onToggleSaved,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: .94),
+                  foregroundColor: ZolaPalette.forest,
+                  minimumSize: const Size(38, 38),
+                ),
+                icon: Icon(isSaved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, size: 20),
+              ),
+            ),
+            Positioned(
+              left: 17,
+              right: 17,
+              bottom: 15,
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 18, height: 1.15, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ]),
+        ),
+      );
+}
 class TaskDetailScreen extends StatefulWidget {
   final Map<String, dynamic> assignment;
   const TaskDetailScreen({super.key, required this.assignment});
@@ -630,6 +763,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
     if (mounted) setState(() => _busy = false);
   }
+
   @override
   void dispose() {
     _answer.dispose();
@@ -641,12 +775,16 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     final task = widget.assignment;
     final terms = (task['terms'] ?? {}) as Map<String, dynamic>;
     final taskType = terms['task_type'] as String? ?? '';
+    final title = (terms['title'] ?? 'Task').toString();
+    final instructions = (terms['instructions'] ?? '').toString();
+    final isProviderTask = taskType == 'provider_callback';
+
     return Scaffold(
       appBar: AppBar(title: const Text('Task details')),
       body: ListView(padding: const EdgeInsets.all(22), children: [
-        Text((terms['title'] ?? 'Task') as String, style: Theme.of(context).textTheme.headlineMedium),
+        Text(title, style: Theme.of(context).textTheme.headlineMedium),
         const SizedBox(height: 8),
-        Text((terms['instructions'] ?? '') as String, style: Theme.of(context).textTheme.bodyLarge),
+        Text(instructions, style: Theme.of(context).textTheme.bodyLarge),
         const SizedBox(height: 12),
         const Text('The amount below is the campaign reward for this task. It is not credited until the work is verified.', style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.4)),
         const SizedBox(height: 18),
@@ -658,20 +796,20 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           ZolaStatusPill(label: 'Due ' + (task['expires_at'] as String)),
         ])),
         const SizedBox(height: 18),
-        if (taskType == 'provider_callback' && task['status'] == 'assigned')
+        if (isProviderTask && task['status'] == 'assigned')
           const ZolaEmptyState(
             icon: Icons.open_in_new_rounded,
             title: 'Partner step not ready',
             detail: 'This campaign needs a secure provider connection that is not active in this app yet. Do not submit unrelated information.',
           )
-        else if (task['status'] == 'assigned' && !_submitted) ...[
-          TextField(controller: _answer, minLines: 4, maxLines: 7, decoration: const InputDecoration(labelText: 'Your response', hintText: 'Follow the campaign instructions above.', alignLabelWithHint: true)),
-          const SizedBox(height: 14),
-          FilledButton(
-            onPressed: _busy ? null : _submit,
-            child: _busy ? const CircularProgressIndicator(color: ZolaPalette.surface) : const Text('Submit for verification'),
-          ),
-        ] else
+        else if (task['status'] == 'assigned' && !_submitted)
+          _AnimatedQuestionnaireFlow(
+            controller: _answer,
+            taskType: taskType,
+            onSubmit: _submit,
+            busy: _busy,
+          )
+        else
           ZolaStatusPill(label: _submitted ? 'Awaiting verification' : _statusLabel(task['status'] as String), positive: _submitted || task['status'] == 'settled'),
         if (_message != null) Padding(
           padding: const EdgeInsets.only(top: 14),
@@ -680,4 +818,181 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       ]),
     );
   }
+}
+
+class _AnimatedQuestionnaireFlow extends StatefulWidget {
+  final TextEditingController controller;
+  final String taskType;
+  final VoidCallback onSubmit;
+  final bool busy;
+
+  const _AnimatedQuestionnaireFlow({
+    required this.controller,
+    required this.taskType,
+    required this.onSubmit,
+    required this.busy,
+  });
+
+  @override
+  State<_AnimatedQuestionnaireFlow> createState() => _AnimatedQuestionnaireFlowState();
+}
+
+class _AnimatedQuestionnaireFlowState extends State<_AnimatedQuestionnaireFlow> {
+  int _step = 0;
+  int _direction = 1;
+  String? _validationMessage;
+
+  void _goTo(int next) {
+    setState(() {
+      _direction = next >= _step ? 1 : -1;
+      _step = next;
+      _validationMessage = null;
+    });
+  }
+
+  void _reviewResponse() {
+    if (widget.controller.text.trim().isEmpty) {
+      setState(() => _validationMessage = 'Write a response before you continue.');
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    _goTo(2);
+  }
+
+  Widget _stepContent(BuildContext context) {
+    switch (_step) {
+      case 0:
+        return Column(
+          key: const ValueKey('brief'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Container(width: 38, height: 38, decoration: BoxDecoration(color: ZolaPalette.brassSoft, borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.fact_check_outlined, color: ZolaPalette.forest, size: 20)),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('A calm, guided flow', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 3),
+                Text('Read · respond · review', style: Theme.of(context).textTheme.bodyMedium),
+              ])),
+            ]),
+            const SizedBox(height: 16),
+            const Text('Take a moment to read the campaign brief above. Then share only the feedback requested for this task.', style: TextStyle(color: ZolaPalette.ink, fontSize: 13, height: 1.5)),
+            const SizedBox(height: 12),
+            const Text('Your response is reviewed as part of this task. Rewards are credited only after the work is verified.', style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45)),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: () => _goTo(1),
+              icon: const Icon(Icons.arrow_forward_rounded),
+              label: const Text('Start questionnaire'),
+            ),
+          ],
+        );
+      case 1:
+        return Column(
+          key: const ValueKey('answer'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.taskType == 'survey_answers' ? 'Share your survey response' : 'Share your feedback', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            Text('Use your own words and answer the task brief directly.', style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 14),
+            TextField(
+              controller: widget.controller,
+              minLines: 5,
+              maxLines: 8,
+              maxLength: 1200,
+              decoration: const InputDecoration(
+                labelText: 'Your response',
+                hintText: 'Write your answer here…',
+                alignLabelWithHint: true,
+              ),
+            ),
+            if (_validationMessage != null) Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(_validationMessage!, style: const TextStyle(color: ZolaPalette.danger, fontSize: 12)),
+            ),
+            const SizedBox(height: 10),
+            Row(children: [
+              TextButton.icon(onPressed: () => _goTo(0), icon: const Icon(Icons.arrow_back_rounded), label: const Text('Back')),
+              const Spacer(),
+              FilledButton.icon(onPressed: _reviewResponse, icon: const Icon(Icons.visibility_outlined), label: const Text('Review response')),
+            ]),
+          ],
+        );
+      default:
+        return Column(
+          key: const ValueKey('review'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Review your response', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            Text('Make sure it answers the brief before sending.', style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 13),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 170),
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: ZolaPalette.canvas, borderRadius: BorderRadius.circular(14)),
+              child: SingleChildScrollView(child: Text(widget.controller.text.trim(), style: const TextStyle(color: ZolaPalette.ink, fontSize: 13, height: 1.5))),
+            ),
+            const SizedBox(height: 11),
+            const Text('The submission is checked before any campaign reward is credited.', style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45)),
+            const SizedBox(height: 12),
+            Row(children: [
+              TextButton.icon(onPressed: () => _goTo(1), icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
+              const Spacer(),
+              FilledButton.icon(
+                onPressed: widget.busy ? null : widget.onSubmit,
+                icon: widget.busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface)) : const Icon(Icons.send_rounded),
+                label: Text(widget.busy ? 'Sending…' : 'Submit response'),
+              ),
+            ]),
+          ],
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ZolaPanel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text(widget.taskType == 'survey_answers' ? 'Questionnaire' : 'Guided response', style: const TextStyle(color: ZolaPalette.ink, fontSize: 14, fontWeight: FontWeight.w800))),
+            Text('STEP ${_step + 1} OF 3', style: const TextStyle(color: ZolaPalette.forestSoft, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 1.1)),
+          ]),
+          const SizedBox(height: 9),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0, end: (_step + 1) / 3),
+              duration: const Duration(milliseconds: 420),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => LinearProgressIndicator(
+                value: value,
+                minHeight: 6,
+                backgroundColor: ZolaPalette.brassSoft,
+                color: ZolaPalette.forest,
+              ),
+            ),
+          ),
+          const SizedBox(height: 17),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeInOutCubic,
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 320),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) {
+                final position = Tween<Offset>(
+                  begin: Offset(.07 * _direction, 0),
+                  end: Offset.zero,
+                ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+                return FadeTransition(opacity: animation, child: SlideTransition(position: position, child: child));
+              },
+              child: _stepContent(context),
+            ),
+          ),
+        ]),
+      );
 }

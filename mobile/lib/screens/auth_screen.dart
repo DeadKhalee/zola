@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
+import '../widgets/zola_logo_slot.dart';
 
 class AuthScreen extends StatefulWidget {
   final String? referralCode;
@@ -118,12 +119,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 children: [
                   Center(
                     child: Column(children: [
-                      Container(
-                        width: 62,
-                        height: 62,
-                        decoration: BoxDecoration(color: ZolaPalette.forest, borderRadius: BorderRadius.circular(21)),
-                        child: const Icon(Icons.spa_rounded, color: ZolaPalette.brass, size: 31),
-                      ),
+                      const ZolaLogoSlot(size: 62, background: ZolaPalette.forest),
                       const SizedBox(height: 14),
                       const Text('Zola', style: TextStyle(color: ZolaPalette.forest, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -1)),
                       const SizedBox(height: 5),
