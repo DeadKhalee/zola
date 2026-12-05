@@ -1,13 +1,15 @@
 import { q } from '../db';
-import { pollPayout, screenPayout, submitPayout } from './payouts';
+import { pollPayout, retrySubmitPayout, screenPayout, submitPayout } from './payouts';
 import { runVerification } from './verification';
 import { processWebhookEvent } from './webhooks';
+import { nextPayoutProcessingStart } from './business_hours';
 
 async function handle(ev: any) {
   const p = ev.payload ?? {};
   switch (ev.event_type) {
     case 'payout.screen': return screenPayout(p.payout_id);
     case 'payout.submit': return submitPayout(p.payout_id);
+    case 'payout.retry_submit': return retrySubmitPayout(p.payout_id);
     case 'payout.poll': return pollPayout(p.payout_id);
     case 'task.verify_requested': return runVerification(p.submission_id);
     case 'webhook.process': return processWebhookEvent(p.event_id);
@@ -27,6 +29,13 @@ export async function processOutbox(limit = 20): Promise<{ ok: number; failed: n
   let ok = 0, failed = 0;
   for (const ev of rows) {
     try {
+      if (['payout.submit', 'payout.retry_submit'].includes(ev.event_type)) {
+        const nextWindow = nextPayoutProcessingStart();
+        if (nextWindow) {
+          await q(`update outbox_events set state='pending', available_at=$2, lease_until=null where id=$1 and state='leased'`, [ev.id, nextWindow.toISOString()]);
+          continue;
+        }
+      }
       await handle(ev);
       await q(`select outbox_complete($1)`, [ev.id]);
       ok++;

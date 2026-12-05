@@ -14,9 +14,30 @@ type SupabaseAuthUser = {
   app_metadata?: { aal?: string };
 };
 
+function rejectedTokenError() {
+  return new AppError('UNAUTHENTICATED', 401, 'Your session is invalid or has expired.');
+}
+
+function isTokenValidationError(error: any): boolean {
+  const code = String(error?.code ?? '');
+  return code.startsWith('ERR_JWT_') ||
+    code.startsWith('ERR_JWS_') ||
+    code === 'ERR_JOSE_ALG_NOT_ALLOWED' ||
+    code === 'ERR_JWKS_NO_MATCHING_KEY';
+}
+
+function authProviderUnavailable() {
+  return new AppError(
+    'AUTH_PROVIDER_UNAVAILABLE',
+    503,
+    'We could not verify your sign-in right now. Please try again shortly.',
+    true,
+  );
+}
+
 async function fetchSupabaseUser(token: string, cfg: ReturnType<typeof config>): Promise<SupabaseAuthUser> {
   const supabaseUrl = cfg.SUPABASE_URL.replace(/\/+$/, '');
-  if (!supabaseUrl || !cfg.SUPABASE_PUBLISHABLE_KEY) throw new Error('Supabase user verification is not configured.');
+  if (!supabaseUrl || !cfg.SUPABASE_PUBLISHABLE_KEY) throw authProviderUnavailable();
   const response = await fetch(supabaseUrl + '/auth/v1/user', {
     headers: {
       apikey: cfg.SUPABASE_PUBLISHABLE_KEY,
@@ -24,9 +45,19 @@ async function fetchSupabaseUser(token: string, cfg: ReturnType<typeof config>):
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error('Supabase rejected the access token.');
+  if (!response.ok) {
+    let responseText = '';
+    try {
+      responseText = JSON.stringify(await response.clone().json());
+    } catch {
+      // Use the HTTP status when Supabase does not return JSON.
+    }
+    if (/invalid.?api.?key|api.?key/i.test(responseText)) throw authProviderUnavailable();
+    if (response.status === 401 || response.status === 403) throw rejectedTokenError();
+    throw authProviderUnavailable();
+  }
   const user = await response.json() as SupabaseAuthUser;
-  if (!user.id) throw new Error('Supabase returned no user for the access token.');
+  if (!user.id) throw authProviderUnavailable();
   return user;
 }
 
@@ -71,8 +102,16 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     const h = req.header('authorization') ?? '';
     const m = /^Bearer (.+)$/i.exec(h);
     if (!m) throw new AppError('UNAUTHENTICATED', 401, 'Sign in required.');
-    const p = await verify(m[1]).catch(() => {
-      throw new AppError('UNAUTHENTICATED', 401, 'Your session is invalid or has expired.');
+    const p = await verify(m[1]).catch((error: any) => {
+      if (error instanceof AppError) throw error;
+      if (isTokenValidationError(error)) throw rejectedTokenError();
+      console.warn(JSON.stringify({
+        level: 'warn',
+        request_id: req.id,
+        msg: 'Supabase token verification is unavailable',
+        code: String(error?.code ?? 'UNKNOWN'),
+      }));
+      throw authProviderUnavailable();
     });
     if (!p.sub || p.role === 'anon') throw new AppError('UNAUTHENTICATED', 401, 'Sign in required.');
     if (config().LOCAL_AUTH_STUB_SYNC) {

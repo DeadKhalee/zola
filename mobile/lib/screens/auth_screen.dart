@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
 
@@ -47,6 +49,56 @@ class _AuthScreenState extends State<AuthScreen> {
     if (mounted) setState(() => _busy = false);
   }
 
+  Future<void> _continueWithOAuth(OAuthProvider provider, String providerName) async {
+    setState(() { _busy = true; _message = null; });
+    try {
+      var callback = Uri.base;
+      if (widget.referralCode != null && widget.referralCode!.isNotEmpty) {
+        callback = callback.replace(queryParameters: {
+          ...callback.queryParameters,
+          'ref': widget.referralCode!,
+        });
+      }
+      final started = await Supabase.instance.client.auth.signInWithOAuth(
+        provider,
+        redirectTo: kIsWeb ? callback.toString() : null,
+        authScreenLaunchMode: LaunchMode.platformDefault,
+      );
+      if (!started) _message = 'Could not open $providerName sign-in. Please try again or use email.';
+    } on AuthException catch (e) {
+      _message = e.message;
+    } catch (_) {
+      _message = 'Could not connect to $providerName. Please try again.';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Widget _socialButton(String name, String mark, Color markColor, OAuthProvider provider) =>
+      SizedBox(
+        width: double.infinity,
+        child: OutlinedButton(
+          onPressed: _busy ? null : () => _continueWithOAuth(provider, name),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 15),
+            side: const BorderSide(color: ZolaPalette.line),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          child: Row(children: [
+            SizedBox(
+              width: 30,
+              child: Text(mark, textAlign: TextAlign.center,
+                  style: TextStyle(color: markColor, fontSize: 19, fontWeight: FontWeight.w800)),
+            ),
+            Expanded(
+              child: Text('Continue with $name',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: ZolaPalette.ink, fontWeight: FontWeight.w700)),
+            ),
+            const SizedBox(width: 30),
+          ]),
+        ),
+      );
+
   @override
   void dispose() {
     _email.dispose();
@@ -89,6 +141,22 @@ class _AuthScreenState extends State<AuthScreen> {
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                       const SizedBox(height: 22),
+                      _socialButton('Google', 'G', const Color(0xFF4285F4), OAuthProvider.google),
+                      const SizedBox(height: 8),
+                      _socialButton('Facebook', 'f', const Color(0xFF1877F2), OAuthProvider.facebook),
+                      const SizedBox(height: 8),
+                      _socialButton('Apple', 'A', Colors.black, OAuthProvider.apple),
+                      const SizedBox(height: 16),
+                      Row(children: [
+                        const Expanded(child: Divider(color: ZolaPalette.line)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('OR CONTINUE WITH EMAIL',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(letterSpacing: 1.0)),
+                        ),
+                        const Expanded(child: Divider(color: ZolaPalette.line)),
+                      ]),
+                      const SizedBox(height: 16),
                       if (widget.referralCode != null && _signUp) ...[
                         Container(
                           width: double.infinity,

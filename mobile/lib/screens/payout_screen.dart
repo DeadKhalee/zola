@@ -162,6 +162,8 @@ class _PayoutScreenState extends State<PayoutScreen> {
               title: 'Withdraw rewards',
               subtitle: 'Review the destination, fee and amount you will receive before confirming.',
             ),
+            const SizedBox(height: 10),
+            const ZolaPayoutHoursNotice(),
             ZolaPanel(
               color: ZolaPalette.forest,
               child: Row(children: [

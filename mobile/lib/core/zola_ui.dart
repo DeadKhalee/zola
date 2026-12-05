@@ -36,7 +36,7 @@ class ZolaPanel extends StatelessWidget {
         decoration: BoxDecoration(
           color: color ?? ZolaPalette.surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: ZolaPalette.line.withOpacity(.8)),
+          border: Border.all(color: Theme.of(context).dividerColor),
           boxShadow: const [
             BoxShadow(color: Color(0x0C173B32), blurRadius: 24, offset: Offset(0, 8)),
           ],
@@ -111,5 +111,26 @@ class ZolaStatusPill extends StatelessWidget {
           fontSize: 11,
           fontWeight: FontWeight.w700,
         )),
+      );
+}
+
+class ZolaPayoutHoursNotice extends StatelessWidget {
+  const ZolaPayoutHoursNotice({super.key});
+
+  @override
+  Widget build(BuildContext context) => ZolaPanel(
+        color: const Color(0xFFF5F3EA),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.schedule_rounded, color: ZolaPalette.forest, size: 21),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Payout processing hours', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 5),
+            const Text(
+              'Withdrawals are sent to payment partners Monday to Friday, 8:00 a.m.–4:00 p.m. Malawi time (CAT, UTC+2). You may submit a request any time; requests outside these hours wait for the next working window. Status updates can arrive at any time.',
+              style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45),
+            ),
+          ])),
+        ]),
       );
 }

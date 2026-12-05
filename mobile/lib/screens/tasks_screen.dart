@@ -1,20 +1,63 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/api_client.dart';
+import '../core/app_preferences.dart';
 import '../core/money.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
+import '../widgets/getting_started_checklist.dart';
 
 /// Shows reward, sponsor, time limit and payout terms before accepting a task.
 class TasksScreen extends StatefulWidget {
   final VoidCallback onOpenAccount;
-  const TasksScreen({super.key, required this.onOpenAccount});
+  final VoidCallback onOpenRewards;
+  const TasksScreen({super.key, required this.onOpenAccount, required this.onOpenRewards});
   @override
   State<TasksScreen> createState() => _TasksScreenState();
 }
 
 class _TasksScreenState extends State<TasksScreen> {
   late Future<List<dynamic>> _future = _load();
+  final Set<String> _savedCampaignIds = {};
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  String _typeFilter = 'all';
+  bool _savedOnly = false;
+
+  String get _savedKey => 'zola_saved_campaigns_' + (Supabase.instance.client.auth.currentUser?.id ?? 'anonymous');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedCampaigns();
+  }
+
+  Future<void> _loadSavedCampaigns() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getStringList(_savedKey) ?? const <String>[];
+    if (!mounted) return;
+    setState(() { _savedCampaignIds..clear()..addAll(stored); });
+  }
+
+  Future<void> _toggleSaved(String campaignId) async {
+    setState(() {
+      if (_savedCampaignIds.contains(campaignId)) {
+        _savedCampaignIds.remove(campaignId);
+      } else {
+        _savedCampaignIds.add(campaignId);
+      }
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_savedKey, _savedCampaignIds.toList());
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   Future<List<dynamic>> _load() async {
     final eligibility = await ApiClient.instance.get('/me/eligibility');
@@ -66,6 +109,7 @@ class _TasksScreenState extends State<TasksScreen> {
                   title: 'Explore tasks',
                   subtitle: 'Complete verified work to earn campaign-funded rewards.',
                 ),
+                GettingStartedChecklist(onOpenAccount: widget.onOpenAccount, onOpenRewards: widget.onOpenRewards),
                 ZolaEmptyState(
                   icon: Icons.shield_outlined,
                   title: blocked.code == 'KYC_REQUIRED' ? 'Verify your identity first' : blocked.code == 'EMAIL_UNVERIFIED' ? 'Confirm your email first' : 'Tasks are not available yet',
@@ -83,6 +127,7 @@ class _TasksScreenState extends State<TasksScreen> {
             if (snap.hasError) {
               return ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(22, 0, 22, 28), children: [
                 const ZolaPageIntro(eyebrow: 'Tasks', title: 'Explore', subtitle: 'Your task list could not be loaded.'),
+                GettingStartedChecklist(onOpenAccount: widget.onOpenAccount, onOpenRewards: widget.onOpenRewards),
                 ZolaEmptyState(
                   icon: Icons.cloud_off_outlined,
                   title: 'We could not load tasks',
@@ -108,13 +153,22 @@ class _TasksScreenState extends State<TasksScreen> {
             final payoutProgress = (snap.data![4] as Map?)?.cast<String, dynamic>();
             final verificationRequired = snap.data![5] as bool;
             final hasLocalPreviews = snap.data![6] as bool;
-            final liveCampaignCount = open.where((campaign) => campaign['demo_only'] != true).length;
-            final demoCampaignCount = open.length - liveCampaignCount;
+            final availableTypes = open.map((campaign) => (campaign['task_type'] ?? '').toString()).where((type) => type.isNotEmpty).toSet().toList()..sort();
+            final visibleOpen = open.where((raw) {
+              final campaign = (raw as Map).cast<String, dynamic>();
+              final type = (campaign['task_type'] ?? '').toString();
+              final searchable = [campaign['title'], campaign['sponsor'], campaign['instructions'], _taskTypeLabel(type)].join(' ').toLowerCase();
+              return (_typeFilter == 'all' || type == _typeFilter) &&
+                  (!_savedOnly || _savedCampaignIds.contains(campaign['campaign_id'].toString())) &&
+                  (_query.trim().isEmpty || searchable.contains(_query.trim().toLowerCase()));
+            }).toList();
+            final liveCampaignCount = visibleOpen.where((campaign) => campaign['demo_only'] != true).length;
+            final demoCampaignCount = visibleOpen.length - liveCampaignCount;
             final availabilityDetail = demoCampaignCount > 0
                 ? (liveCampaignCount > 0
                     ? liveCampaignCount.toString() + ' live · ' + demoCampaignCount.toString() + ' samples'
                     : demoCampaignCount.toString() + ' sample previews')
-                : remainingToday > 0 ? open.length.toString() + ' tasks' : 'Daily limit reached';
+                : remainingToday > 0 ? visibleOpen.length.toString() + ' matches' : 'Daily limit reached';
             return ListView(
               padding: const EdgeInsets.fromLTRB(22, 0, 22, 30),
               children: [
@@ -123,6 +177,7 @@ class _TasksScreenState extends State<TasksScreen> {
                   title: 'Explore tasks',
                   subtitle: 'Review the reward and requirements before you decide to begin.',
                 ),
+                GettingStartedChecklist(onOpenAccount: widget.onOpenAccount, onOpenRewards: widget.onOpenRewards),
                 ZolaPanel(
                   color: ZolaPalette.forest,
                   child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -184,14 +239,17 @@ class _TasksScreenState extends State<TasksScreen> {
                     color: const Color(0xFFF0F3EF),
                     child: const Text('Some partner tasks are not available in this app yet. We will show them when their secure provider flow is ready.', style: TextStyle(color: ZolaPalette.ink, fontSize: 12, height: 1.4)),
                   ),
-                ZolaSectionHeading('Available now', detail: availabilityDetail),
-                if (open.isEmpty)
+                ZolaSectionHeading(AppPreferences.instance.text('Available now', 'Zilipo pano'), detail: availabilityDetail),
+                _TaskDiscoveryControls(query: _query, controller: _searchController, onQueryChanged: (value) => setState(() => _query = value), selectedType: _typeFilter, types: availableTypes, onTypeChanged: (value) => setState(() => _typeFilter = value), savedOnly: _savedOnly, onSavedOnlyChanged: (value) => setState(() => _savedOnly = value)),
+                if (visibleOpen.isEmpty && open.isEmpty)
                   const ZolaEmptyState(
                     icon: Icons.hourglass_empty_rounded,
                     title: 'No tasks available right now',
                     detail: 'New campaigns appear here when they are approved and funded. Check back soon.',
                   ),
-                for (final campaign in open)
+                if (visibleOpen.isEmpty && open.isNotEmpty)
+                  ZolaEmptyState(icon: _savedOnly ? Icons.bookmark_border_rounded : Icons.search_off_rounded, title: _savedOnly ? AppPreferences.instance.text('No saved tasks are available right now', 'Palibe ntchito zosungidwa zomwe zilipo pano') : AppPreferences.instance.text('No tasks match these filters', 'Palibe ntchito zofanana ndi zosankhazi'), detail: AppPreferences.instance.text('Clear the search, choose another category, or check back when saved campaigns are available again.', 'Chotsani mawu osakira, sankhani gulu lina, kapena bwererani kampeni zikapezekanso.')),
+                for (final campaign in visibleOpen)
                   _CampaignCard(
                     key: ValueKey(campaign['campaign_id']),
                     campaign: campaign as Map<String, dynamic>,
@@ -200,6 +258,8 @@ class _TasksScreenState extends State<TasksScreen> {
                     requiresIdentity: verificationRequired,
                     demoOnly: campaign['demo_only'] == true,
                     onVerify: widget.onOpenAccount,
+                    isSaved: _savedCampaignIds.contains(campaign['campaign_id'].toString()),
+                    onToggleSaved: () => _toggleSaved(campaign['campaign_id'].toString()),
                   ),
               ],
             );
@@ -222,6 +282,50 @@ String _taskTypeLabel(String type) => switch (type) {
   'provider_callback' => 'Partner activity',
   _ => 'Campaign task',
 };
+
+class _TaskDiscoveryControls extends StatelessWidget {
+  final String query;
+  final TextEditingController controller;
+  final ValueChanged<String> onQueryChanged;
+  final String selectedType;
+  final List<String> types;
+  final ValueChanged<String> onTypeChanged;
+  final bool savedOnly;
+  final ValueChanged<bool> onSavedOnlyChanged;
+
+  const _TaskDiscoveryControls({required this.query, required this.controller, required this.onQueryChanged, required this.selectedType, required this.types, required this.onTypeChanged, required this.savedOnly, required this.onSavedOnlyChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final copy = AppPreferences.instance;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ZolaPanel(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          TextField(
+            controller: controller,
+            onChanged: onQueryChanged,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded),
+              hintText: copy.text('Search loaded tasks', 'Sakani ntchito zomwe zili pano'),
+              labelText: copy.text('Search by task or sponsor', 'Sakani ntchito kapena wothandizira'),
+              suffixIcon: query.isEmpty ? null : IconButton(tooltip: 'Clear search', onPressed: () { controller.clear(); onQueryChanged(''); }, icon: const Icon(Icons.close_rounded)),
+            ),
+          ),
+          const SizedBox(height: 9),
+          Wrap(spacing: 7, runSpacing: 4, children: [
+            FilterChip(label: Text(copy.text('All types', 'Mitundu yonse')), selected: selectedType == 'all', onSelected: (_) => onTypeChanged('all')),
+            for (final type in types)
+              FilterChip(label: Text(_taskTypeLabel(type)), selected: selectedType == type, onSelected: (_) => onTypeChanged(type)),
+            FilterChip(avatar: Icon(savedOnly ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, size: 17), label: Text(copy.text('Saved', 'Zosungidwa')), selected: savedOnly, onSelected: onSavedOnlyChanged),
+          ]),
+          Text(copy.text('Saved tasks are stored on this device. Search covers the tasks currently loaded for your account.', 'Ntchito zosungidwa zimasungidwa pa chipangizochi. Kusaka kumayang’ana ntchito zomwe zalowetsedwa pano.'), style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      ),
+    );
+  }
+}
 
 class _Blocked implements Exception {
   final String message;
@@ -359,6 +463,8 @@ class _CampaignCard extends StatefulWidget {
   final bool requiresIdentity;
   final bool demoOnly;
   final VoidCallback onVerify;
+  final bool isSaved;
+  final VoidCallback onToggleSaved;
   const _CampaignCard({
     super.key,
     required this.campaign,
@@ -367,6 +473,8 @@ class _CampaignCard extends StatefulWidget {
     required this.requiresIdentity,
     required this.demoOnly,
     required this.onVerify,
+    required this.isSaved,
+    required this.onToggleSaved,
   });
   @override
   State<_CampaignCard> createState() => _CampaignCardState();
@@ -445,7 +553,7 @@ class _CampaignCardState extends State<_CampaignCard> {
               const SizedBox(height: 6),
               Text(_taskTypeLabel(campaign['task_type'] as String? ?? ''), style: const TextStyle(color: ZolaPalette.forestSoft, fontSize: 11, fontWeight: FontWeight.w700)),
             ])),
-            const Icon(Icons.arrow_outward_rounded, color: ZolaPalette.muted, size: 18),
+            IconButton(tooltip: widget.isSaved ? 'Remove saved task' : 'Save task', onPressed: widget.onToggleSaved, icon: Icon(widget.isSaved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, color: ZolaPalette.forest)),
           ]),
           if (widget.demoOnly) ...[
             const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Divider(height: 1)),
@@ -573,15 +681,3 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     );
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-

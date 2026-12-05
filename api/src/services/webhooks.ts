@@ -58,10 +58,23 @@ async function dispatch(c: any, ev: any): Promise<'ok' | 'ignored'> {
         [s.id, d.passed ? 'verified' : 'rejected', ev.provider_code, d.ref ?? null, d.passed ? 'PROVIDER_CONFIRMED' : 'PROVIDER_REJECTED', rid]);
       return 'ok';
     }
-    case 'membership.payment.settled':
-      await c.query(`select settle_membership_payment($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [ev.provider_code, d.txn_ref, d.payment_id, d.amount_minor, d.currency, d.tax_minor ?? 0, d.fee_minor ?? 0, rid]);
+    case 'membership.payment.settled': {
+      const settlement = (await c.query(`select settle_membership_payment($1,$2,$3,$4,$5,$6,$7,$8) as outcome`,
+        [ev.provider_code, d.txn_ref, d.payment_id, d.amount_minor, d.currency, d.tax_minor ?? 0, d.fee_minor ?? 0, rid])).rows[0];
+      const pendingTemplate = settlement?.outcome === 'membership_pending_approval' ? 'membership_approval_pending'
+        : settlement?.outcome === 'upgrade_pending_approval' ? 'membership_upgrade_approval_pending' : null;
+      if (pendingTemplate) {
+        const payment = (await c.query(
+          `select m.user_id from membership_payments pay join memberships m on m.id=pay.membership_id where pay.id=$1`,
+          [d.payment_id],
+        )).rows[0];
+        if (payment) {
+          await c.query("select outbox_enqueue('notification.send','membership',$1,$2::jsonb,$3)",
+            [d.payment_id, JSON.stringify({ user_id: payment.user_id, template: pendingTemplate, resource_type: 'membership_payment', resource_id: d.payment_id }), 'notify:' + pendingTemplate + ':' + d.payment_id]);
+        }
+      }
       return 'ok';
+    }
     default:
       return 'ignored';
   }

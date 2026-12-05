@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 import '../core/money.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
 
-/// Paid tiers raise the accepted-task cap only. They never set reward amounts or guarantee work.
+/// Paid tiers raise only the accepted-task cap. They never set reward amounts or guarantee work.
 class MembershipScreen extends StatefulWidget {
   const MembershipScreen({super.key});
   @override
@@ -13,6 +15,9 @@ class MembershipScreen extends StatefulWidget {
 
 class _MembershipScreenState extends State<MembershipScreen> {
   late Future<List<dynamic>> _future = _load();
+  bool _busy = false;
+  String? _actionMessage;
+  String? _actionError;
 
   Future<List<dynamic>> _load() async {
     final me = await ApiClient.instance.get('/me');
@@ -24,10 +29,44 @@ class _MembershipScreenState extends State<MembershipScreen> {
   }
 
   Future<void> _refresh() async {
-    setState(() { _future = _load(); });
+    final next = _load();
+    setState(() => _future = next);
+    try { await next; } catch (_) {}
+  }
+
+  Future<void> _startCheckout(Map<String, dynamic> product, {Map<String, dynamic>? currentMembership}) async {
+    if (_busy) return;
+    setState(() { _busy = true; _actionError = null; _actionMessage = null; });
+    final isUpgrade = currentMembership != null;
     try {
-      await _future;
-    } catch (_) {}
+      final response = await ApiClient.instance.post(
+        isUpgrade ? '/memberships/upgrade-checkout' : '/memberships/checkout',
+        {
+          if (isUpgrade) 'membership_id': currentMembership['id'],
+          'product_id': product['id'],
+        },
+        const Uuid().v4(),
+      ) as Map<String, dynamic>;
+      final amount = Money.fromJson(response['amount'] as Map<String, dynamic>);
+      final provider = (response['provider_code'] ?? '').toString();
+      final checkoutUrl = (response['checkout_url'] ?? '').toString();
+      String message;
+      if (provider == 'mock' || checkoutUrl.contains('.invalid')) {
+        message = 'Sandbox selection created for ' + amount.format() + '. No real payment is taken. In production, the rank activates only after payment settlement and admin approval.';
+      } else {
+        final uri = Uri.tryParse(checkoutUrl);
+        final opened = uri != null && await launchUrl(uri, mode: LaunchMode.externalApplication);
+        message = opened
+            ? 'Complete the secure provider payment for ' + amount.format() + '. Your rank becomes active after the provider confirms settlement and an admin approves it. Return here and refresh for status updates.'
+            : 'The checkout was created for ' + amount.format() + ', but this device could not open it. Contact support before retrying.';
+      }
+      if (!mounted) return;
+      final next = _load();
+      setState(() { _future = next; _actionMessage = message; _busy = false; });
+      try { await next; } catch (_) {}
+    } catch (e) {
+      if (mounted) setState(() { _actionError = friendly(e); _busy = false; });
+    }
   }
 
   bool _isCurrent(Map<String, dynamic> item) {
@@ -46,13 +85,11 @@ class _MembershipScreenState extends State<MembershipScreen> {
           future: _future,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return ListView(children: const [
-                SizedBox(height: 280, child: Center(child: CircularProgressIndicator())),
-              ]);
+              return ListView(children: const [SizedBox(height: 280, child: Center(child: CircularProgressIndicator()))]);
             }
             if (snap.hasError) {
               return ListView(padding: const EdgeInsets.fromLTRB(22, 0, 22, 28), children: [
-                const ZolaPageIntro(eyebrow: 'Membership', title: 'Choose your task allowance', subtitle: 'Plan terms and task limits are shown clearly before purchase.'),
+                const ZolaPageIntro(eyebrow: 'Membership', title: 'Select your rank', subtitle: 'Choose a plan, complete its payment, then wait for admin approval before it becomes active.'),
                 ZolaEmptyState(
                   icon: Icons.cloud_off_outlined,
                   title: 'Plans could not load',
@@ -71,15 +108,28 @@ class _MembershipScreenState extends State<MembershipScreen> {
                 ? null
                 : Money((payoutMinimum['provider_minimum_minor'] as num).toInt(), payoutMinimum['currency'] as String);
             final current = mine.where(_isCurrent).toList();
-            final hasPending = current.any((item) => item['state'] == 'pending');
+            Map<String, dynamic>? activeMembership;
+            for (final item in current) {
+              if (item['state'] == 'active') { activeMembership = item; break; }
+            }
+            final hasPendingCheckout = current.any((item) =>
+                (item['state'] == 'pending' && item['latest_payment_state'] != 'settled') ||
+                (item['pending_upgrade_id'] != null && item['pending_upgrade_payment_state'] == 'pending'));
+            final hasPendingUpgrade = current.any((item) => item['pending_upgrade_id'] != null);
+            final hasPendingApproval = current.any((item) =>
+                item['approval_state'] == 'pending_approval' || item['pending_upgrade_state'] == 'pending_approval');
+            final selectedPending = current.where((item) => item['state'] == 'pending').isEmpty ? null : current.firstWhere((item) => item['state'] == 'pending');
+            final pendingUpgradeItem = current.where((item) => item['pending_upgrade_state'] == 'pending_approval').isEmpty ? null : current.firstWhere((item) => item['pending_upgrade_state'] == 'pending_approval');
+            final selectedProductId = pendingUpgradeItem?['pending_upgrade_product_id'] ??
+                selectedPending?['product_id'] ?? activeMembership?['product_id'];
 
             return ListView(
               padding: const EdgeInsets.fromLTRB(22, 0, 22, 30),
               children: [
                 const ZolaPageIntro(
                   eyebrow: 'Membership',
-                  title: 'Choose your task allowance',
-                  subtitle: 'One-time 30-day plans set the maximum campaign tasks you may accept each day.',
+                  title: 'Select your rank',
+                  subtitle: 'Choose a plan and complete payment. Admin approval is required before its task allowance becomes active.',
                 ),
                 ZolaPanel(
                   color: ZolaPalette.forest,
@@ -96,23 +146,30 @@ class _MembershipScreenState extends State<MembershipScreen> {
                 ZolaPanel(
                   color: const Color(0xFFF5F3EA),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('Before choosing a plan', style: TextStyle(color: ZolaPalette.ink, fontSize: 14, fontWeight: FontWeight.w800)),
+                    const Text('Clear upgrade pricing', style: TextStyle(color: ZolaPalette.ink, fontSize: 14, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 6),
                     Text(
-                      'The plan price is a separate membership purchase. ' +
+                      'Select a rank and complete payment. Admin approval is required before a new rank or higher task allowance becomes active. Upgrades cost the difference and keep your current end date. Membership payments stay separate from rewards; ranks never promise earnings.' +
                           (minimum == null
-                              ? 'The payout minimum depends on your country and provider. It is a withdrawal threshold, not an earnings promise.'
-                              : 'The current payout minimum is ' + minimum.format() + '. With an active rank, the threshold follows 75% of that tier price or the provider minimum, whichever is higher.') +
-                          ' Membership payments do not become rewards. Actual rewards come only from verified, funded campaigns.',
+                              ? ' The payout threshold depends on your country and approved provider.'
+                              : ' Your current payout minimum is ' + minimum.format() + ', a withdrawal threshold, not an earnings promise.'),
                       style: const TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.45),
                     ),
                     const SizedBox(height: 7),
                     const Text(
-                      'This preview uses a payment sandbox. Purchases are disabled here, and no real payment will be taken.',
+                      'Checkout is currently a payment sandbox. No real payment is taken in this preview.',
                       style: TextStyle(color: ZolaPalette.forest, fontSize: 12, height: 1.4, fontWeight: FontWeight.w700),
                     ),
                   ]),
                 ),
+                if (_actionMessage != null) ...[
+                  const SizedBox(height: 10),
+                  ZolaPanel(color: const Color(0xFFEAF4ED), child: Text(_actionMessage!, style: const TextStyle(color: ZolaPalette.forest, fontSize: 12, height: 1.45))),
+                ],
+                if (_actionError != null) ...[
+                  const SizedBox(height: 10),
+                  ZolaPanel(color: const Color(0xFFFFF0EC), child: Text(_actionError!, style: const TextStyle(color: ZolaPalette.danger, fontSize: 12, height: 1.45))),
+                ],
                 const SizedBox(height: 10),
                 const ZolaSectionHeading('Included without membership'),
                 const ZolaPanel(
@@ -126,10 +183,12 @@ class _MembershipScreenState extends State<MembershipScreen> {
                   ]),
                 ),
                 if (current.isNotEmpty) ...[
-                  const ZolaSectionHeading('Your current plan'),
+                  ZolaSectionHeading(activeMembership == null ? 'Your selected rank' : 'Your current plan'),
                   for (final item in current) _CurrentMembershipCard(item: item),
                 ],
-                const ZolaSectionHeading('Available plans'),
+                ZolaSectionHeading(hasPendingApproval
+                    ? 'Selected rank · awaiting admin approval'
+                    : activeMembership == null ? 'Available ranks' : 'Ranks you can upgrade to'),
                 if (products.isEmpty)
                   const ZolaEmptyState(
                     icon: Icons.workspace_premium_outlined,
@@ -140,8 +199,13 @@ class _MembershipScreenState extends State<MembershipScreen> {
                   _MembershipPlanCard(
                     product: product,
                     providerMinimum: providerMinimum,
-                    purchaseBlocked: current.isNotEmpty,
-                    pendingCheckout: hasPending,
+                    currentMembership: activeMembership,
+                    selectedProductId: selectedProductId?.toString(),
+                    pendingCheckout: hasPendingCheckout,
+                    pendingUpgrade: hasPendingUpgrade,
+                    pendingApproval: hasPendingApproval,
+                    busy: _busy,
+                    onChoose: () => _startCheckout(product, currentMembership: activeMembership),
                   ),
               ],
             );
@@ -160,22 +224,38 @@ class _CurrentMembershipCard extends StatelessWidget {
     final end = item['ends_at'];
     final features = (item['feature_entitlements'] as Map?)?.cast<String, dynamic>() ?? const {};
     final limit = (features['daily_task_limit'] as num?)?.toInt() ?? 1;
-    final planLine = state == 'pending' ? 'Task limit starts after payment settlement' : 'Up to $limit accepted tasks per day';
+    final approvalPending = item['approval_state'] == 'pending_approval';
+    final planLine = state == 'pending'
+        ? approvalPending ? 'Payment confirmed · awaiting admin approval' : 'Selected · awaiting payment settlement'
+        : 'Up to $limit accepted tasks per day';
+    final pendingUpgrade = item['pending_upgrade_id'] != null;
+    final upgradeAmount = pendingUpgrade ? Money((item['pending_upgrade_amount_minor'] as num).toInt(), item['pending_upgrade_currency'] as String).format() : null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: ZolaPanel(child: Row(children: [
-        const Icon(Icons.workspace_premium_rounded, color: ZolaPalette.brass, size: 23),
-        const SizedBox(width: 12),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text((item['display_name'] ?? 'Membership').toString(), style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          Text(planLine, style: Theme.of(context).textTheme.bodyMedium),
-          if (end != null) ...[
-            const SizedBox(height: 3),
-            Text('Ends ' + end.toString(), style: Theme.of(context).textTheme.bodySmall),
-          ],
-        ])),
-        ZolaStatusPill(label: state, positive: state == 'active'),
+      child: ZolaPanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.workspace_premium_rounded, color: ZolaPalette.brass, size: 23),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text((item['display_name'] ?? 'Membership').toString(), style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(planLine, style: Theme.of(context).textTheme.bodyMedium),
+            if (end != null) ...[const SizedBox(height: 3), Text('Ends ' + end.toString(), style: Theme.of(context).textTheme.bodySmall)],
+          ])),
+          ZolaStatusPill(
+            label: state == 'active' ? 'Active · ' + (item['display_name'] ?? 'Rank').toString() + ' user'
+                : approvalPending ? 'Awaiting approval' : state == 'pending' ? 'Payment pending' : state,
+            positive: state == 'active',
+          ),
+        ]),
+        if (pendingUpgrade) ...[
+          const SizedBox(height: 12),
+          Text('Upgrade to ' + (item['pending_upgrade_name'] ?? 'higher rank').toString() + ' is waiting for ' +
+              (item['pending_upgrade_state'] == 'pending_approval' ? 'admin approval after payment of ' : 'payment of ') + upgradeAmount! + '.',
+              style: const TextStyle(color: ZolaPalette.forest, fontSize: 12, height: 1.4, fontWeight: FontWeight.w700)),
+          const Text('Your current task allowance stays in place until an admin approves the settled payment.',
+              style: TextStyle(color: ZolaPalette.muted, fontSize: 11, height: 1.4)),
+        ],
       ])),
     );
   }
@@ -184,9 +264,24 @@ class _CurrentMembershipCard extends StatelessWidget {
 class _MembershipPlanCard extends StatelessWidget {
   final Map<String, dynamic> product;
   final Money? providerMinimum;
-  final bool purchaseBlocked;
+  final Map<String, dynamic>? currentMembership;
+  final String? selectedProductId;
   final bool pendingCheckout;
-  const _MembershipPlanCard({required this.product, required this.providerMinimum, required this.purchaseBlocked, required this.pendingCheckout});
+  final bool pendingUpgrade;
+  final bool pendingApproval;
+  final bool busy;
+  final VoidCallback onChoose;
+  const _MembershipPlanCard({
+    required this.product,
+    required this.providerMinimum,
+    required this.currentMembership,
+    required this.selectedProductId,
+    required this.pendingCheckout,
+    required this.pendingUpgrade,
+    required this.pendingApproval,
+    required this.busy,
+    required this.onChoose,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -200,6 +295,34 @@ class _MembershipPlanCard extends StatelessWidget {
     final limit = (features['daily_task_limit'] as num?)?.toInt() ?? 1;
     final summary = (features['summary'] ?? 'Access up to $limit accepted campaign tasks per day, when campaigns are available.').toString();
     final termDays = (product['term_days'] as num?)?.toInt() ?? 30;
+    final currentFeatures = (currentMembership?['feature_entitlements'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final currentLimit = (currentFeatures['daily_task_limit'] as num?)?.toInt() ?? 1;
+    final currentPrice = currentMembership == null ? 0 : (currentMembership!['price_minor'] as num).toInt();
+    final currentCurrency = (currentMembership?['currency'] ?? '').toString();
+    final sameProduct = currentMembership != null && currentMembership!['product_id'] == product['id'];
+    final selectedForApproval = selectedProductId == product['id'] && !sameProduct;
+    final difference = price.minor - currentPrice;
+    final upgradeAvailable = currentMembership != null && !sameProduct && price.currency == currentCurrency && difference > 0 && limit > currentLimit;
+    final pending = pendingCheckout || pendingUpgrade || pendingApproval;
+    final canChoose = !busy && !pending && (currentMembership == null || upgradeAvailable);
+    final String actionLabel;
+    if (sameProduct && currentMembership != null) {
+      actionLabel = 'Active rank';
+    } else if (pendingApproval) {
+      actionLabel = selectedForApproval ? 'Awaiting admin approval' : 'Review in progress';
+    } else if (pendingCheckout) {
+      actionLabel = 'Complete selected payment';
+    } else if (pendingUpgrade) {
+      actionLabel = 'Upgrade payment pending';
+    } else if (busy) {
+      actionLabel = 'Preparing checkout…';
+    } else if (currentMembership == null) {
+      actionLabel = 'Select rank';
+    } else if (upgradeAvailable) {
+      actionLabel = 'Select upgrade · pay ' + Money(difference, price.currency).format();
+    } else {
+      actionLabel = 'Below your current rank';
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: ZolaPanel(
@@ -213,11 +336,13 @@ class _MembershipPlanCard extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text((product['display_name'] ?? 'Plan').toString(), style: Theme.of(context).textTheme.titleMedium),
+              Text((product['display_name'] ?? 'Rank').toString(), style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 5),
               Text(price.format(), style: const TextStyle(color: ZolaPalette.forest, fontSize: 18, fontWeight: FontWeight.w800)),
               Text('One-time · $termDays days', style: Theme.of(context).textTheme.bodyMedium),
             ])),
+            if (sameProduct) const ZolaStatusPill(label: 'Active rank', positive: true),
+            if (selectedForApproval && pendingApproval) const ZolaStatusPill(label: 'Awaiting approval', positive: false),
           ]),
           const SizedBox(height: 13),
           Row(children: [
@@ -231,44 +356,32 @@ class _MembershipPlanCard extends StatelessWidget {
           if (effectiveMinimum != null) ...[
             Text('Payout minimum while active: ' + effectiveMinimum.format(),
                 style: const TextStyle(color: ZolaPalette.forest, fontSize: 12, fontWeight: FontWeight.w800)),
-            Text(
-              '75% of this tier price, or the payout provider’s minimum if that is higher.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            Text('75% of this rank price, or the provider minimum if that is higher.', style: Theme.of(context).textTheme.bodySmall),
           ] else
-            Text(
-              'Payout minimum depends on the payout currency and approved provider for your market.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            Text('Payout minimum depends on the payout currency and approved provider for your market.', style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 12),
-          Text('No automatic renewal. ' + (product['cancellation_rule'] ?? 'See plan terms').toString(),
-              style: Theme.of(context).textTheme.bodySmall),
+          if (currentMembership == null)
+            Text('Rank price: ' + price.format() + '. Admin approval follows confirmed payment.',
+                style: const TextStyle(color: ZolaPalette.ink, fontSize: 12, height: 1.4, fontWeight: FontWeight.w700)),
+          if (currentMembership != null && upgradeAvailable)
+            Text('Upgrade cost: ' + Money(difference, price.currency).format() + ' now. After settlement and approval, your current end date stays the same.',
+                style: const TextStyle(color: ZolaPalette.ink, fontSize: 12, height: 1.4, fontWeight: FontWeight.w700)),
+          if (currentMembership != null && !sameProduct && !upgradeAvailable && difference > 0)
+            Text('This rank does not increase your current daily task allowance.', style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 10),
+          Text('No automatic renewal. ' + (product['cancellation_rule'] ?? 'See plan terms').toString(), style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 4),
-          Text('Refunds: ' + (product['refund_rule'] ?? 'See plan terms').toString(),
-              style: Theme.of(context).textTheme.bodySmall),
+          Text('Refunds: ' + (product['refund_rule'] ?? 'See plan terms').toString(), style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton(
-              onPressed: null,
-              child: Text(pendingCheckout ? 'Resolve your pending payment first' : purchaseBlocked ? 'Available after your current plan ends' : 'Payments unavailable in preview'),
+              onPressed: canChoose ? onChoose : null,
+              child: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : Text(actionLabel),
             ),
           ),
-          if (purchaseBlocked)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                pendingCheckout ? 'Your pending membership has not activated a task limit yet.' : 'Only one membership can be active at a time.',
-                style: const TextStyle(color: ZolaPalette.muted, fontSize: 11),
-              ),
-            ),
         ]),
       ),
     );
   }
 }
-
-
-
-
-

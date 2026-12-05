@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/app_preferences.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
 
@@ -13,6 +14,17 @@ class HelpSupportScreen extends StatefulWidget {
 class _HelpSupportScreenState extends State<HelpSupportScreen> {
   late Future<List<dynamic>> _future = _load();
   bool _creating = false;
+  String _faqSearch = '';
+
+  static const _faqs = <_HelpFaq>[
+    _HelpFaq('When do task rewards appear?', 'Rewards are credited only after campaign work is verified. Each task shows its sponsor and reward before you accept it.', 'Kodi mphotho za ntchito zimawoneka liti?', 'Mphotho imalembedwa pokhapokha ntchito ya kampeni itatsimikiziridwa. Ntchito iliyonse imasonyeza wothandizira ndi mphotho musanavomereze.'),
+    _HelpFaq('Why can’t I see any tasks?', 'Tasks appear when approved, funded campaigns are available in your country. Check your account setup and try Explore again later.', 'Chifukwa chiyani sindikuona ntchito?', 'Ntchito zimawoneka kampeni yovomerezeka ndi yolipiridwa ikapezeka m’dziko lanu. Onani makonzedwe a akaunti ndipo yesaninso nthawi ina.'),
+    _HelpFaq('Does membership guarantee earnings?', 'No. Membership is separate from rewards. It can set the daily task acceptance limit, but it never guarantees tasks, reward amounts or income.', 'Kodi umembala umatsimikizira ndalama?', 'Ayi. Umembala ndi wosiyana ndi mphotho. Ungakhudze kuchuluka kwa ntchito zomwe mungavomereze patsiku koma suonetsetsa kuti ntchito kapena ndalama zilipo.'),
+    _HelpFaq('How is the withdrawal minimum set?', 'Your Rewards page shows the current minimum for your active rank and market. Fees and the amount you receive are shown before you confirm a payout.', 'Kodi ndalama zochepa zochotsa zimayikidwa bwanji?', 'Tsamba la Mphotho limasonyeza ndalama zochepa zaudindo wanu ndi msika wanu. Ndalama zolipirira ndi zomwe mudzalandire zimaonekera musanatsimikizire.'),
+    _HelpFaq('When are payouts processed?', 'Payment partners receive payout requests on weekdays from 8:00 a.m. to 4:00 p.m. Malawi time. Requests can be submitted at any time.', 'Kodi ndalama zimatumizidwa liti?', 'Opereka malipiro amalandira zopempha masiku a ntchito kuyambira 8 koloko m\u0027mawa mpaka 4 koloko masana, nthawi ya Malawi. Mungapemphe nthawi iliyonse.'),
+    _HelpFaq('Where should I send my identity documents?', 'Never send identity documents through chat or email. If identity verification is available, submit documents only through the secure provider opened from Account.', 'Kodi nditumize kuti zikalata zanga?', 'Musatumize zikalata za chizindikiritso pa macheza kapena imelo. Gwiritsani ntchito wothandizira wotetezeka amene amatsegulidwa mu Akaunti.'),
+    _HelpFaq('How do referral rewards work?', 'A referral reward is considered only after your referred person makes their first settled membership payment. Joining alone does not qualify.', 'Kodi mphotho yotumiza munthu imagwira bwanji?', 'Mphotho imaganiziridwa pokhapokha munthu amene mwatumiza atalipira umembala wake koyamba ndipo malipirowo atsimikizika. Kungolembetsa sikokwanira.'),
+  ];
 
   Future<List<dynamic>> _load() async =>
       await ApiClient.instance.get('/me/support') as List<dynamic>;
@@ -21,6 +33,50 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
     final next = _load();
     setState(() => _future = next);
     try { await next; } catch (_) {}
+  }
+
+  List<_HelpFaq> _visibleFaqs(AppPreferences copy) => _faqs.where((item) {
+        final query = _faqSearch.trim().toLowerCase();
+        return query.isEmpty || item.question(copy).toLowerCase().contains(query) || item.answer(copy).toLowerCase().contains(query);
+      }).toList();
+
+  Widget _faqSearchField(AppPreferences copy) => ZolaPanel(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        child: TextField(
+          onChanged: (value) => setState(() => _faqSearch = value),
+          decoration: InputDecoration(
+            border: InputBorder.none,
+            prefixIcon: const Icon(Icons.search_rounded),
+            hintText: copy.text('Search help topics', 'Sakani mitu yothandizira'),
+            labelText: copy.text('Search the Help Centre', 'Sakani mu malo othandizira'),
+          ),
+        ),
+      );
+
+  Widget _faqList(AppPreferences copy) {
+    final items = _visibleFaqs(copy);
+    if (items.isEmpty) {
+      return ZolaEmptyState(
+        icon: Icons.search_off_rounded,
+        title: copy.text('No matching answers', 'Palibe yankho lofanana'),
+        detail: copy.text('Try another word or send a support request.', 'Yesani mawu ena kapena tumizani pempho lothandizira.'),
+      );
+    }
+    return ZolaPanel(
+      padding: EdgeInsets.zero,
+      child: Column(children: [
+        for (var i = 0; i < items.length; i++) ...[
+          ExpansionTile(
+            leading: const Icon(Icons.help_outline_rounded, color: ZolaPalette.forest),
+            title: Text(items[i].question(copy), style: Theme.of(context).textTheme.titleMedium),
+            childrenPadding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            children: [Text(items[i].answer(copy), style: Theme.of(context).textTheme.bodyMedium)],
+          ),
+          if (i < items.length - 1) const Divider(height: 1, indent: 16, endIndent: 16),
+        ],
+      ]),
+    );
   }
 
   Future<void> _newRequest() async {
@@ -80,15 +136,24 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
               return const Center(child: CircularProgressIndicator());
             }
             if (snapshot.hasError || !snapshot.hasData) {
-              return Padding(
-                padding: const EdgeInsets.all(22),
-                child: ZolaEmptyState(
+              final copy = AppPreferences.instance;
+              return ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 28), children: [
+                ZolaPageIntro(
+                  eyebrow: copy.text('We’re here to help', 'Tili pano kukuthandizani'),
+                  title: copy.text('Help Centre', 'Malo othandizira'),
+                  subtitle: copy.text('Search clear answers or send a private request to our support team.', 'Sakani mayankho kapena tumizani pempho lachinsinsi ku gulu lathu.'),
+                ),
+                _faqSearchField(copy),
+                const ZolaSectionHeading('Quick answers'),
+                _faqList(copy),
+                const SizedBox(height: 14),
+                ZolaEmptyState(
                   icon: Icons.cloud_off_outlined,
                   title: 'Support requests are unavailable',
                   detail: friendly(snapshot.error ?? Exception('Please try again.')),
                   action: OutlinedButton.icon(onPressed: _refresh, icon: const Icon(Icons.refresh), label: const Text('Try again')),
                 ),
-              );
+              ]);
             }
             final cases = snapshot.data!;
             return RefreshIndicator(
@@ -113,6 +178,10 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
                       )),
                     ]),
                   ),
+                  const ZolaSectionHeading('Search the Help Centre'),
+                  _faqSearchField(AppPreferences.instance),
+                  const ZolaSectionHeading('Quick answers'),
+                  _faqList(AppPreferences.instance),
                   const ZolaSectionHeading('Your requests'),
                   if (cases.isEmpty)
                     const ZolaEmptyState(
@@ -430,4 +499,15 @@ class _SupportCaseScreenState extends State<SupportCaseScreen> {
           },
         ),
       );
+}
+class _HelpFaq {
+  final String questionEnglish;
+  final String answerEnglish;
+  final String questionChichewa;
+  final String answerChichewa;
+
+  const _HelpFaq(this.questionEnglish, this.answerEnglish, this.questionChichewa, this.answerChichewa);
+
+  String question(AppPreferences copy) => copy.text(questionEnglish, questionChichewa);
+  String answer(AppPreferences copy) => copy.text(answerEnglish, answerChichewa);
 }

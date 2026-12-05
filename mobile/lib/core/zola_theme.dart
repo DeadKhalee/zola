@@ -15,17 +15,17 @@ class ZolaPalette {
   static const danger = Color(0xFFB35443);
 }
 
-ThemeData buildZolaTheme() {
+ThemeData buildZolaTheme({bool highContrast = false}) {
   final colors = ColorScheme.fromSeed(
     seedColor: ZolaPalette.forest,
     brightness: Brightness.light,
   ).copyWith(
-    primary: ZolaPalette.forest,
+    primary: highContrast ? const Color(0xFF092820) : ZolaPalette.forest,
     onPrimary: ZolaPalette.surface,
     secondary: ZolaPalette.brass,
     onSecondary: ZolaPalette.forest,
     surface: ZolaPalette.surface,
-    onSurface: ZolaPalette.ink,
+    onSurface: highContrast ? const Color(0xFF101713) : ZolaPalette.ink,
     error: ZolaPalette.danger,
   );
 
@@ -33,8 +33,8 @@ ThemeData buildZolaTheme() {
     useMaterial3: true,
     brightness: Brightness.light,
     colorScheme: colors,
-    scaffoldBackgroundColor: ZolaPalette.canvas,
-    dividerColor: ZolaPalette.line,
+    scaffoldBackgroundColor: highContrast ? const Color(0xFFFDFDFB) : ZolaPalette.canvas,
+    dividerColor: highContrast ? const Color(0xFF737A75) : ZolaPalette.line,
     appBarTheme: const AppBarTheme(
       backgroundColor: ZolaPalette.canvas,
       foregroundColor: ZolaPalette.forest,
@@ -47,31 +47,31 @@ ThemeData buildZolaTheme() {
         letterSpacing: -0.2,
       ),
     ),
-    textTheme: const TextTheme(
+    textTheme: TextTheme(
       displaySmall: TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: -1.1, color: ZolaPalette.ink),
       headlineMedium: TextStyle(fontSize: 27, fontWeight: FontWeight.w700, letterSpacing: -0.7, color: ZolaPalette.ink),
       titleLarge: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: ZolaPalette.ink),
       titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: ZolaPalette.ink),
       bodyLarge: TextStyle(fontSize: 15, height: 1.45, color: ZolaPalette.ink),
-      bodyMedium: TextStyle(fontSize: 13, height: 1.45, color: ZolaPalette.muted),
+      bodyMedium: TextStyle(fontSize: 13, height: 1.45, color: highContrast ? const Color(0xFF3F4944) : ZolaPalette.muted),
       labelLarge: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0.1),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: ZolaPalette.surface,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-      labelStyle: const TextStyle(color: ZolaPalette.muted),
+      labelStyle: TextStyle(color: highContrast ? const Color(0xFF3F4944) : ZolaPalette.muted),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: ZolaPalette.line),
+        borderSide: BorderSide(color: highContrast ? const Color(0xFF565E59) : ZolaPalette.line, width: highContrast ? 1.4 : 1),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: ZolaPalette.line),
+        borderSide: BorderSide(color: highContrast ? const Color(0xFF565E59) : ZolaPalette.line, width: highContrast ? 1.4 : 1),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: ZolaPalette.forest, width: 1.5),
+        borderSide: BorderSide(color: highContrast ? const Color(0xFF092820) : ZolaPalette.forest, width: highContrast ? 2.5 : 1.5),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
@@ -86,7 +86,7 @@ ThemeData buildZolaTheme() {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: ZolaPalette.forest,
-        side: const BorderSide(color: ZolaPalette.line),
+        side: BorderSide(color: highContrast ? const Color(0xFF565E59) : ZolaPalette.line, width: highContrast ? 1.4 : 1),
         minimumSize: const Size.fromHeight(48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),

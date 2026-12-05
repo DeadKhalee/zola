@@ -13,17 +13,28 @@ let pool: Pool | undefined;
 export function getPool(): Pool {
   if (!pool) {
     const cfg = config();
-    pool = new Pool({ connectionString: cfg.DATABASE_URL, max: 15, idleTimeoutMillis: 30_000 });
-    pool.on('connect', (client) => {
-      // Run as the Supabase service role: bypasses RLS, ledger tables read-only; writes via DEFINER functions.
-      if (cfg.DB_SET_ROLE) {
+    pool = new Pool({
+      connectionString: cfg.DATABASE_URL,
+      max: 15,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 8_000,
+      statement_timeout: 8_000,
+      // pg-pool awaits this hook before making the new client available to queries.
+      onConnect: async (client) => {
+        if (!cfg.DB_SET_ROLE) return;
         const role = '"' + cfg.DB_SET_ROLE.replace(/"/g, '""') + '"';
-        // Fail closed: if the role cannot be assumed, kill the connection rather than run with broader rights.
-        client.query(`set role ${role}`).catch((e) => {
-          console.error('FATAL: cannot SET ROLE', cfg.DB_SET_ROLE, e.message);
-          (client as any).end().catch(() => undefined);
-        });
-      }
+        try {
+          await client.query('set role ' + role);
+        } catch (error) {
+          console.error(
+            'FATAL: cannot SET ROLE',
+            cfg.DB_SET_ROLE,
+            error instanceof Error ? error.message : String(error),
+          );
+          throw error;
+        }
+      },
     });
     pool.on('error', (e) => console.error('pg pool error', e.message));
   }
@@ -37,20 +48,23 @@ export async function closePool() {
 
 export type Db = Pick<PoolClient, 'query'>;
 
-export const q = <R extends QueryResultRow = any>(text: string, params: any[] = [], db: Db = getPool() as any): Promise<QueryResult<R>> =>
-  db.query(text, params);
+export const q = <R extends QueryResultRow = any>(
+  text: string,
+  params: any[] = [],
+  db: Db = getPool() as any,
+): Promise<QueryResult<R>> => db.query(text, params);
 
 export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
-  const c = await getPool().connect();
+  const client = await getPool().connect();
   try {
-    await c.query('begin');
-    const r = await fn(c);
-    await c.query('commit');
-    return r;
-  } catch (e) {
-    await c.query('rollback').catch(() => undefined);
-    throw e;
+    await client.query('begin');
+    const result = await fn(client);
+    await client.query('commit');
+    return result;
+  } catch (error) {
+    await client.query('rollback').catch(() => undefined);
+    throw error;
   } finally {
-    c.release();
+    client.release();
   }
 }

@@ -20,6 +20,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Map<String, dynamic>? _country;
   final _first = TextEditingController();
   final _last = TextEditingController();
+  final _displayName = TextEditingController();
   final _phone = TextEditingController();
   final _referralCode = TextEditingController();
   DateTime? _dob;
@@ -33,6 +34,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _referralCode.text = normalizeReferralCode(widget.initialReferralCode) ?? '';
+    final metadata = Supabase.instance.client.auth.currentUser?.userMetadata ?? const <String, dynamic>{};
+    final fullName = _metadataText(metadata, ['full_name', 'name', 'display_name']) ?? '';
+    final nameParts = fullName.trim().split(RegExp(r'\s+')).where((part) => part.isNotEmpty).toList();
+    _first.text = _metadataText(metadata, ['given_name', 'first_name']) ??
+        (nameParts.isEmpty ? '' : nameParts.first);
+    _last.text = _metadataText(metadata, ['family_name', 'last_name']) ??
+        (nameParts.length < 2 ? '' : nameParts.skip(1).join(' '));
+    _displayName.text = _metadataText(metadata, ['preferred_username', 'display_name', 'full_name', 'name']) ?? '';
+  }
+
+  String? _metadataText(Map<String, dynamic> metadata, List<String> keys) {
+    for (final key in keys) {
+      final value = metadata[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return null;
   }
 
   Future<void> _pickCountry() async {
@@ -91,6 +108,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'country_code': _country!['country_code'],
         'legal_first_name': _first.text.trim(),
         'legal_last_name': _last.text.trim(),
+        'display_name': _displayName.text.trim().isEmpty ? _first.text.trim() : _displayName.text.trim(),
         'date_of_birth': _dob!.toIso8601String().substring(0, 10),
         if (phone.isNotEmpty) 'phone_e164': phone,
         if (_referralCode.text.trim().isNotEmpty) 'referral_code': _referralCode.text.trim().toUpperCase(),
@@ -115,6 +133,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void dispose() {
     _first.dispose();
     _last.dispose();
+    _displayName.dispose();
     _phone.dispose();
     _referralCode.dispose();
     super.dispose();
@@ -146,7 +165,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const ZolaPageIntro(
                 eyebrow: 'Welcome to Zola',
                 title: 'Set up your account',
-                subtitle: 'Add the details that will be checked for your identity and used to support payouts.',
+                subtitle: 'Add your legal details and choose how your name appears in Zola.',
               ),
               if (email.isNotEmpty) ...[
                 ZolaPanel(
@@ -207,6 +226,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     textCapitalization: TextCapitalization.words,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(labelText: 'Legal last name'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _displayName,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Display name',
+                      helperText: 'This is the name other members see. You can change it later.',
+                    ),
                   ),
                   const SizedBox(height: 12),
                   TextField(

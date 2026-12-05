@@ -36,7 +36,7 @@ export default function ResetPasswordRequestPage() {
     setError('');
     const supabase = createClient();
     const { error: requestError } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: window.location.origin + '/auth/confirm',
+      redirectTo: new URL('/auth/confirm', window.location.origin).toString(),
     });
     setBusy(false);
     if (requestError) {
@@ -47,7 +47,7 @@ export default function ResetPasswordRequestPage() {
   }
 
   return (
-    <main style={{ maxWidth: 420, margin: '15vh auto', padding: 16 }}>
+    <main className="auth-page"><section className="auth-card"><div className="auth-brand"><span className="brand-mark">z</span><span>Zola staff access</span></div>
       <h1>Set or reset your password</h1>
       {sent ? (
         <p>If that address belongs to an account, a password setup link has been requested. Check your inbox and spam folder.</p>
@@ -60,6 +60,6 @@ export default function ResetPasswordRequestPage() {
         </form>
       )}
       <p><Link href="/login">Back to sign in</Link></p>
-    </main>
+    </section></main>
   );
 }

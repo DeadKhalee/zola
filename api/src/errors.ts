@@ -70,8 +70,15 @@ const CATALOG: Record<string, [number, string, boolean?]> = {
   LEDGER_NEGATIVE_BALANCE: [409, 'This would overdraw the account.'],
   AMOUNT_MISMATCH: [409, 'The amount does not match.'],
   PRODUCT_NOT_AVAILABLE: [404, 'This product is not available.'],
-  MEMBERSHIP_ALREADY_ACTIVE: [409, 'You already have an active membership. You can choose a new tier after it expires.'],
+  MEMBERSHIP_ALREADY_ACTIVE: [409, 'You already have an active membership. Select a higher rank to request an upgrade.'],
   MEMBERSHIP_CHECKOUT_PENDING: [409, 'A membership payment is already pending. Complete it or contact support before starting another.'],
+  MEMBERSHIP_UPGRADE_NOT_AVAILABLE: [409, 'This rank is no longer available to upgrade. Refresh your membership page and try again.'],
+  MEMBERSHIP_UPGRADE_NOT_ELIGIBLE: [409, 'Choose a higher rank with a larger daily task allowance.'],
+  MEMBERSHIP_UPGRADE_PENDING: [409, 'You already have a membership upgrade payment pending. Complete it or contact support before starting another.'],
+  MEMBERSHIP_PAYMENT_NOT_SETTLED: [409, 'The payment must be confirmed before an admin can approve this rank.'],
+  MEMBERSHIP_APPROVAL_NOT_PENDING: [409, 'This paid rank selection is no longer awaiting approval. Refresh the membership page.'],
+  MEMBERSHIP_APPROVAL_NOT_ALLOWED: [403, 'A user cannot approve their own membership.'],
+  MEMBERSHIP_APPROVAL_PENDING: [409, 'Your payment is confirmed and the selected rank is waiting for admin approval.'],
   NOT_FOUND: [404, 'Not found.'],
   IMMUTABLE_RECORD: [409, 'This record cannot be changed.'],
 };
@@ -87,6 +94,10 @@ export function fromDbError(err: any): AppError | undefined {
   if (err.code === '23505') return new AppError('DUPLICATE', 409, 'This record already exists.');
   if (err.code === '23503') return new AppError('REFERENCE_INVALID', 422, 'A referenced record does not exist.');
   if (err.code === '23514' || err.code === '23502') return new AppError('VALIDATION_FAILED', 422, 'The request failed validation.');
+  if (err.code === '57014') return new AppError('SERVICE_BUSY', 503, 'The service took too long to respond. Please retry.', true);
+  if (/^(ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|57P01|08000|08003|08006)$/.test(err.code)) {
+    return new AppError('SERVICE_UNAVAILABLE', 503, 'A required service is temporarily unavailable. Please retry shortly.', true);
+  }
   if (err.code === '40001' || err.code === '40P01') return new AppError('TRY_AGAIN', 503, 'Please retry.', true);
   return undefined;
 }
@@ -106,4 +117,3 @@ export function errorHandler(err: any, req: Request, res: Response, _next: NextF
   }
   res.status(e.status).json({ error: { code: e.code, message: e.message, retryable: e.retryable, request_id: req.id } });
 }
-

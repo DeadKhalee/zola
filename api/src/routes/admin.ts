@@ -5,6 +5,7 @@ import { z, ZodTypeAny } from 'zod';
 import { q, tx } from '../db';
 import { AppError } from '../errors';
 import { canonicalJson, sha256 } from '../lib/crypto';
+import { decryptIdentityNumber } from '../lib/identity_encryption';
 import { decodeCursor, encodeCursor, h, pageSize } from '../lib/http';
 import { requireAuth, requireRoles } from '../middleware/auth';
 import { audit } from '../services/audit';
@@ -100,7 +101,12 @@ admin.get('/market-changes', ...read(ROLES.readAll, async (req) => (await q(
           (select array_agg(confirm_role) from market_change_confirmations x where x.request_id = r.id) confirmations
      from market_change_requests r where ($1::text is null or r.status = $1) order by r.created_at desc limit 100`, [req.query.status ?? null])).rows));
 
-admin.post('/provider-configs', ...act({ roles: ROLES.finance, action: 'provider_config.create', resourceType: 'provider_config', status: 201,
+admin.get('/provider-configs', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => (await q(
+  `select p.id, p.provider_code, p.country_code, p.currency, cur.minor_exponent, p.status, p.payout_min_minor,
+          p.payout_fee_flat_minor, p.payout_fee_bps, p.payout_timing_text, p.disclosure_version,
+          p.settle_on_webhook, p.evidence_ref, p.created_at, p.updated_at
+     from provider_configs p join currencies cur on cur.code=p.currency
+     order by p.country_code, p.currency, p.provider_code`)).rows));admin.post('/provider-configs', ...act({ roles: ROLES.finance, action: 'provider_config.create', resourceType: 'provider_config', status: 201,
   schema: z.object({ provider_code: z.string().min(2).max(40), country_code: z.string().length(2).transform((s) => s.toUpperCase()), currency: z.string().length(3),
     payout_min_minor: z.number().int().nonnegative(), payout_fee_flat_minor: z.number().int().nonnegative().default(0), payout_fee_bps: z.number().int().min(0).max(10000).default(0),
     payout_timing_text: z.string().min(3).max(200), settle_on_webhook: z.boolean().default(false), evidence_ref: z.string().min(2).max(300), reason }) },
@@ -112,7 +118,7 @@ admin.post('/provider-configs', ...act({ roles: ROLES.finance, action: 'provider
 
 // ============================================================ KYC
 admin.get('/kyc/cases', ...read(ROLES.kyc, async (req) => (await q(
-  `select id, user_id, country_code, status, risk_tier, document_type, name_match, liveness_result, opened_at, reviewer_id from kyc_cases
+  `select id, user_id, country_code, provider_code, status, risk_tier, document_type, name_match, liveness_result, opened_at, reviewer_id, next_review_at from kyc_cases
     where ($1::text is null or status = $1) order by opened_at limit 100`, [req.query.status ?? null])).rows));
 
 admin.get('/kyc/cases/:id', ...read(ROLES.kyc, async (req) => {
@@ -122,7 +128,35 @@ admin.get('/kyc/cases/:id', ...read(ROLES.kyc, async (req) => {
   const docs = (await q(`select id, document_type, issuing_country, expires_at, uploaded_at from kyc_documents where case_id=$1`, [id])).rows;
   // identity-evidence access is itself audited (sensitive read)
   await audit({ query: (t: string, p?: any[]) => q(t, p) } as any, { actor: req.auth!.userId, role: req.staff!.roles[0], action: 'kyc.case.view', resourceType: 'kyc_case', resourceId: id, requestId: req.id });
-  return { case: k, documents: docs };
+  const participant = (await q(
+    `select legal_first_name, legal_last_name, date_of_birth, phone_e164 from profiles where user_id=$1`,
+    [k.user_id],
+  )).rows[0] ?? null;
+  const intake = (await q(
+    `select country_code, address_line1, address_line2, city, region, postal_code, phone_e164,
+            document_type, document_number_ciphertext, document_number_iv, document_number_auth_tag,
+            document_number_last4, submitted_at
+       from kyc_identity_intake where case_id=$1`,
+    [id],
+  )).rows[0];
+  const identitySubmission = intake ? {
+    country_code: intake.country_code,
+    address_line1: intake.address_line1,
+    address_line2: intake.address_line2,
+    city: intake.city,
+    region: intake.region,
+    postal_code: intake.postal_code,
+    phone_e164: intake.phone_e164,
+    document_type: intake.document_type,
+    document_number: intake.document_number_ciphertext
+      ? decryptIdentityNumber(
+          { ciphertext: intake.document_number_ciphertext, iv: intake.document_number_iv, auth_tag: intake.document_number_auth_tag },
+          [k.user_id, id, k.country_code].join(':'),
+        )
+      : null,
+    submitted_at: intake.submitted_at,
+  } : null;
+  return { case: k, documents: docs, participant, identity_submission: identitySubmission };
 }));
 
 admin.post('/kyc/cases/:id/decision', ...act({ roles: ROLES.kyc, action: 'kyc.decision', resourceType: 'kyc_case',
@@ -132,6 +166,7 @@ admin.post('/kyc/cases/:id/decision', ...act({ roles: ROLES.kyc, action: 'kyc.de
     const id = uuid(req.params.id);
     const k = (await c.query(`select * from kyc_cases where id=$1 for update`, [id])).rows[0];
     if (!k) throw new AppError('NOT_FOUND', 404, 'Not found.');
+    if (['approved', 'rejected', 'restricted'].includes(k.status)) throw new AppError('INVALID_STATE', 409, 'This identity case already has a final decision.');
     let status: string = b.decision;
     let reviewer = k.reviewer_id, second = k.second_reviewer_id;
     if (b.decision === 'approved' && k.risk_tier === 'high') {
@@ -146,6 +181,9 @@ admin.post('/kyc/cases/:id/decision', ...act({ roles: ROLES.kyc, action: 'kyc.de
               expires_at = case when $2='approved' then now() + make_interval(months => $7) else expires_at end,
               next_review_at = case when $2='approved' then now() + make_interval(months => $7) else next_review_at end where id=$1`,
       [id, status, reviewer, second, b.decision_code, b.safe_reason ?? null, b.valid_months]);
+    if (['approved', 'rejected', 'restricted'].includes(status) && k.provider_code === 'manual_review') {
+      await c.query(`delete from kyc_identity_intake where case_id=$1`, [id]);
+    }
     if (status !== k.status) {
       const template = status === 'approved' ? 'identity_approved'
         : status === 'rejected' ? 'identity_rejected'
@@ -346,7 +384,12 @@ admin.post('/adjustments/:id/approve', ...act({ roles: ROLES.finance, action: 'a
 }));
 admin.get('/adjustments', ...read([...ROLES.finance, ...ROLES.audit], async () => (await q(`select id, currency, reason_code, state, proposed_by, approved_by, journal_id, created_at from manual_adjustments order by created_at desc limit 100`)).rows));
 
-admin.post('/refunds', ...act({ roles: ROLES.finance, action: 'refund.request', resourceType: 'campaign_funding_event', status: 201,
+admin.get('/refunds', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
+  `select e.id, e.campaign_id, a.legal_name as advertiser, e.provider_code, e.amount_minor, e.currency, cur.minor_exponent,
+          e.status, e.requested_by, e.approved_by, e.provider_txn_ref, e.created_at
+     from campaign_funding_events e join campaigns c on c.id=e.campaign_id join advertisers a on a.id=c.advertiser_id
+     join currencies cur on cur.code=e.currency
+    where e.kind='refund' and ($1::text is null or e.status=$1) order by e.created_at desc limit 100`, [req.query.status ?? null])).rows));admin.post('/refunds', ...act({ roles: ROLES.finance, action: 'refund.request', resourceType: 'campaign_funding_event', status: 201,
   schema: z.object({ campaign_id: z.string().uuid(), amount_minor: z.number().int().positive(), currency: z.string().length(3), provider_code: z.string().default('mock'), idempotency_key: z.string().min(8).max(100), reason }) },
   async ({ c, actor }, b) => {
     const e = (await c.query(`select * from request_campaign_refund($1,$2,$3,$4,$5,$6)`, [b.campaign_id, b.amount_minor, b.currency, b.provider_code, b.idempotency_key, actor])).rows[0];
@@ -361,7 +404,14 @@ admin.post('/refunds/:id/settle', ...act({ roles: ROLES.finance, action: 'refund
   return { resourceId: req.params.id, after: { status: s }, result: { status: s } };
 }));
 
-admin.post('/fx-trades', ...act({ roles: ROLES.finance, action: 'fx.trade.record', resourceType: 'fx_trade', status: 201,
+admin.get('/fx-trades', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => (await q(
+  `select t.id, t.provider_code, t.provider_trade_ref, t.quote_ref, t.source_amount_minor, t.source_currency,
+          src.minor_exponent as source_minor_exponent, t.target_amount_minor, t.target_currency,
+          dst.minor_exponent as target_minor_exponent, t.actual_rate_numeric, t.fee_minor, t.fee_currency,
+          fee_cur.minor_exponent as fee_minor_exponent, t.executed_at, t.settled_at, t.direction, t.status, t.evidence_ref, t.created_at
+     from fx_trades t join currencies src on src.code=t.source_currency join currencies dst on dst.code=t.target_currency
+     left join currencies fee_cur on fee_cur.code=t.fee_currency
+     order by t.executed_at desc limit 100`)).rows));admin.post('/fx-trades', ...act({ roles: ROLES.finance, action: 'fx.trade.record', resourceType: 'fx_trade', status: 201,
   schema: z.object({ provider_code: z.string(), provider_trade_ref: z.string(), quote_ref: z.string().optional(), source_amount_minor: z.number().int().positive(), source_currency: z.string().length(3),
     target_amount_minor: z.number().int().positive(), target_currency: z.string().length(3), actual_rate: z.string().regex(/^\d+(\.\d+)?$/), fee_minor: z.number().int().nonnegative().default(0),
     fee_currency: z.string().length(3).optional(), executed_at: z.string().datetime(), direction: z.string().max(40), evidence_ref: z.string().min(2).max(300), reason }) },
@@ -407,8 +457,16 @@ admin.post('/reconciliation/runs/:id/close', ...act({ roles: ROLES.finance, acti
 }));
 
 admin.get('/ledger/trial-balance', ...read([...ROLES.finance, ...ROLES.audit], async () => (await q(
-  `select a.code, a.account_type, a.currency, count(*)::int accounts, sum(b.balance_minor)::bigint balance_minor
-     from ledger_accounts a join ledger_balances b on b.account_id = a.id group by a.code, a.account_type, a.currency order by a.currency, a.code`)).rows));
+  `select a.code, a.account_type, a.currency, cur.minor_exponent, count(*)::int accounts,
+          sum(b.balance_minor)::bigint balance_minor
+     from ledger_accounts a join ledger_balances b on b.account_id = a.id
+     join currencies cur on cur.code=a.currency
+    group by a.code, a.account_type, a.currency, cur.minor_exponent order by a.currency, a.code`)).rows));
+admin.get('/ledger/accounts', ...read([...ROLES.finance, ...ROLES.audit], async () => (await q(
+  `select a.id, a.code, a.account_type, a.currency, cur.minor_exponent, b.balance_minor
+     from ledger_accounts a join ledger_balances b on b.account_id=a.id
+     join currencies cur on cur.code=a.currency
+    order by a.currency, a.code, a.id limit 500`)).rows));
 admin.get('/ledger/verify', ...read([...ROLES.finance, ...ROLES.audit], async () => {
   const d = (await q(`select * from verify_ledger_balances()`)).rows;
   return { ok: d.length === 0, discrepancies: d };
@@ -469,6 +527,115 @@ admin.post('/support/cases/:id/update', ...act({ roles: ROLES.support, action: '
   return { resourceId: id, before, after: { state: b.state }, result: { state: b.state } };
 }));
 
+// ============================================================ membership and referral oversight
+// These records are operational/financial data. Published terms are immutable, and payouts are never edited here.
+admin.get('/memberships/approvals', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => (await q(
+  `select pay.id as payment_id, m.id as membership_id, m.user_id, target.country_code,
+          'initial_purchase'::text as request_type, null::text as from_rank, target.display_name as selected_rank,
+          pay.amount_minor, pay.currency, cur.minor_exponent, pay.paid_at as settled_at, pay.created_at as requested_at
+     from membership_payments pay join memberships m on m.id=pay.membership_id
+     join membership_products target on target.id=m.product_id join currencies cur on cur.code=pay.currency
+    where pay.state='settled' and m.state='pending' and m.approval_state='pending_approval'
+    union all
+   select pay.id as payment_id, m.id as membership_id, m.user_id, target.country_code,
+          'rank_upgrade'::text as request_type, source.display_name as from_rank, target.display_name as selected_rank,
+          u.amount_minor, u.currency, cur.minor_exponent, pay.paid_at as settled_at, pay.created_at as requested_at
+     from membership_upgrades u join membership_payments pay on pay.id=u.payment_id
+     join memberships m on m.id=u.membership_id join membership_products source on source.id=u.from_product_id
+     join membership_products target on target.id=u.to_product_id join currencies cur on cur.code=u.currency
+    where pay.state='settled' and u.state='pending_approval'
+    order by settled_at asc limit 200`)).rows));
+
+admin.post('/memberships/approvals/:paymentId/approve', ...act({ roles: [...ROLES.finance, ...ROLES.super],
+  action: 'membership.selection.approve', resourceType: 'membership_payment', schema: z.object({ reason }) },
+  async ({ c, actor, req }, b) => {
+    const paymentId = uuid(req.params.paymentId);
+    const decision = (await c.query(`select approve_membership_payment($1,$2,$3) as decision`, [paymentId, actor, b.reason])).rows[0].decision;
+    const template = decision.kind === 'rank_upgrade' ? 'membership_upgrade_settled' : 'membership_activated';
+    await c.query("select outbox_enqueue('notification.send','membership',$1,$2::jsonb,$3)",
+      [decision.membership_id, JSON.stringify({ user_id: decision.user_id, template, resource_type: 'membership', resource_id: decision.membership_id }), 'notify:' + template + ':' + paymentId]);
+    return { resourceId: paymentId, before: { approval: 'pending_approval' }, after: decision,
+      result: { ...decision, approval: 'approved', note: 'The paid rank selection is now active.' } };
+  }));
+
+admin.get('/memberships/products', ...read(ROLES.readAll, async () => (await q(
+  `select p.id, p.code, p.version, p.display_name, p.feature_entitlements, p.price_minor, p.currency, cur.minor_exponent,
+          p.billing_period, p.term_days, p.country_code, p.active_from, p.active_to, p.published_at,
+          case when p.published_at is null then 'draft' when p.active_to is not null and p.active_to <= now() then 'ended'
+               when p.active_from > now() then 'scheduled' else 'published' end as publication_state
+     from membership_products p join currencies cur on cur.code=p.currency order by p.country_code, p.price_minor, p.version desc`)).rows));
+
+admin.get('/memberships/summary', ...read(ROLES.readAll, async () => {
+  const [memberships, payments, products] = await Promise.all([
+    q(`select state, count(*)::int as count from memberships group by state order by state`),
+    q(`select state, currency, count(*)::int as count, coalesce(sum(amount_minor),0)::bigint as amount_minor
+         from membership_payments group by state, currency order by state, currency`),
+    q(`select count(*)::int as count from membership_products where published_at is not null and active_from <= now() and (active_to is null or active_to > now())`),
+  ]);
+  return { memberships: memberships.rows, payments: payments.rows, active_products: products.rows[0]?.count ?? 0 };
+}));
+
+admin.get('/memberships/instances', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
+  `select m.id, m.user_id, p.display_name, p.code as product_code, p.country_code, m.state, m.approval_state, m.approved_at, m.starts_at, m.ends_at,
+          m.auto_renew, m.created_at, last_payment.state as latest_payment_state, last_payment.amount_minor as latest_payment_minor,
+          last_payment.currency as latest_payment_currency, last_payment.paid_at
+     from memberships m join membership_products p on p.id=m.product_id
+     left join lateral (select state, amount_minor, currency, paid_at from membership_payments where membership_id=m.id order by created_at desc limit 1) last_payment on true
+    where ($1::text is null or m.state=$1) order by m.created_at desc limit 100`, [req.query.state ?? null])).rows));
+
+admin.get('/memberships/payments', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
+  `select pay.id, pay.membership_id, m.user_id, p.display_name, p.country_code, pay.provider_code, pay.amount_minor, pay.currency,
+          cur.minor_exponent, pay.state, pay.paid_at, pay.refunded_minor, pay.created_at,
+          case when upgrade.id is null then 'initial_purchase' else 'rank_upgrade' end as payment_type,
+          from_plan.display_name as from_rank, to_plan.display_name as to_rank
+     from membership_payments pay join memberships m on m.id=pay.membership_id
+     join membership_products p on p.id=m.product_id join currencies cur on cur.code=pay.currency
+     left join membership_upgrades upgrade on upgrade.payment_id=pay.id
+     left join membership_products from_plan on from_plan.id=upgrade.from_product_id
+     left join membership_products to_plan on to_plan.id=upgrade.to_product_id
+    where ($1::text is null or pay.state=$1) order by pay.created_at desc limit 100`, [req.query.state ?? null])).rows));
+
+admin.get('/memberships/upgrades', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
+  `select u.id, u.membership_id, m.user_id, from_plan.display_name as from_rank, to_plan.display_name as to_rank,
+          u.amount_minor, u.currency, cur.minor_exponent, u.state, u.created_at, u.settled_at
+     from membership_upgrades u join memberships m on m.id=u.membership_id
+     join membership_products from_plan on from_plan.id=u.from_product_id
+     join membership_products to_plan on to_plan.id=u.to_product_id
+     join currencies cur on cur.code=u.currency
+    where ($1::text is null or u.state=$1) order by u.created_at desc limit 100`, [req.query.state ?? null])).rows));
+
+admin.get('/referrals/programs', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => (await q(
+  `select id, country_code, currency, version, state, commission_bps, reward_basis, legal_review_ref, approval_ticket,
+          proposed_by, approved_by, reviewed_at, effective_from, effective_to, created_at
+     from referral_programs order by country_code, currency, version desc limit 200`)).rows));
+
+admin.get('/referrals/summary', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => {
+  const [totals, amounts, programs] = await Promise.all([
+    q(`with attributed as (
+         select ra.referred_user_id, rc.id as commission_id,
+                exists(select 1 from memberships m join membership_payments p on p.membership_id=m.id where m.user_id=ra.referred_user_id and p.state='settled') as has_settled
+           from referral_attributions ra left join referral_commissions rc on rc.referred_user_id=ra.referred_user_id
+       ) select count(*)::int as total, count(*) filter (where commission_id is not null)::int as rewarded,
+                count(*) filter (where commission_id is null and has_settled)::int as settled_without_reward,
+                count(*) filter (where commission_id is null and not has_settled)::int as awaiting_payment from attributed`),
+    q(`select rc.currency, cur.minor_exponent, count(*)::int as count, coalesce(sum(rc.amount_minor),0)::bigint as amount_minor
+         from referral_commissions rc join currencies cur on cur.code=rc.currency group by rc.currency, cur.minor_exponent order by rc.currency`),
+    q(`select state, count(*)::int as count from referral_programs group by state order by state`),
+  ]);
+  return { totals: totals.rows[0], credited_by_currency: amounts.rows, programs_by_state: programs.rows };
+}));
+
+admin.get('/referrals/activity', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
+  `with activity as (
+     select ra.referrer_user_id, ra.referred_user_id, ra.country_code, ra.attributed_at,
+            rc.amount_minor, rc.currency, cur.minor_exponent, rc.credited_at,
+            case when rc.id is not null then 'rewarded'
+                 when exists(select 1 from memberships m join membership_payments p on p.membership_id=m.id where m.user_id=ra.referred_user_id and p.state='settled') then 'settled_without_reward'
+                 when exists(select 1 from memberships m join membership_payments p on p.membership_id=m.id where m.user_id=ra.referred_user_id and p.state='pending') then 'payment_pending'
+                 else 'awaiting_payment' end as progress_state
+       from referral_attributions ra left join referral_commissions rc on rc.referred_user_id=ra.referred_user_id
+            left join currencies cur on cur.code=rc.currency
+  ) select * from activity where ($1::text is null or progress_state=$1) order by attributed_at desc limit 100`, [req.query.state ?? null])).rows));
 admin.get('/audit', ...read(ROLES.audit, async (req) => {
   const lim = pageSize(req.query.limit, 50, 200);
   const cur = decodeCursor(req.query.cursor as string | undefined);
@@ -491,6 +658,12 @@ admin.get('/metrics', ...read(ROLES.readAll, async () => {
     outbox: await one(`select state, count(*)::int n from outbox_events group by state`),
     open_recon_exceptions: (await one(`select count(*)::int n from reconciliation_items where match_state <> 'matched' and resolved_at is null`))[0].n,
     kyc: await one(`select status, count(*)::int n from kyc_cases group by status`),
+    identity_attention: (await one(`select count(*)::int n from kyc_cases where status in ('pending','more_information','escalated')`))[0].n,
+    task_reviews_pending: (await one(`select count(*)::int n from task_submissions where status='needs_review'`))[0].n,
+    support_cases_by_state: await one(`select state, count(*)::int n from support_cases where state in ('open','in_progress','waiting_user') group by state`),
+    active_memberships: (await one(`select count(*)::int n from memberships where state='active' and ends_at > now()`))[0].n,
+    pending_membership_payments: (await one(`select count(*)::int n from membership_payments where state='pending'`))[0].n,
+    referral_rewards: (await one(`select count(*)::int n from referral_commissions`))[0].n,
     holds_past_review: (await one(`select count(*)::int n from risk_holds where released_at is null and review_at < now()`))[0].n,
     suspense_minor: await one(`select a.currency, sum(b.balance_minor)::bigint balance_minor from ledger_accounts a join ledger_balances b on b.account_id=a.id where a.code='SUSPENSE' group by a.currency`),
     ledger_ok: (await one(`select count(*)::int n from verify_ledger_balances()`))[0].n === 0,

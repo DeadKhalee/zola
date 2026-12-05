@@ -31,8 +31,8 @@ export default function Login({ searchParams }: { searchParams: { e?: string; se
             ? 'Sign-in failed. Check your credentials and code.'
             : '';
   return (
-    <main style={{ maxWidth: 360, margin: '15vh auto', padding: 16 }}>
-      <h1>Zola Admin</h1>
+    <main className="auth-page"><section className="auth-card"><div className="auth-brand"><span className="brand-mark">z</span><span>Zola staff access</span></div>
+      <h1>Sign in to the admin portal</h1>
       <form action={signIn} style={{ display: 'grid', gap: 10 }}>
         <input name="email" type="email" placeholder="Work email" required autoComplete="username" />
         <input name="password" type="password" placeholder="Password" required autoComplete="current-password" />
@@ -41,6 +41,6 @@ export default function Login({ searchParams }: { searchParams: { e?: string; se
         {msg && <p className="err">{msg}</p>}
       </form>
       <p><Link href="/login/reset">Set or reset your password</Link></p>
-    </main>
+    </section></main>
   );
 }

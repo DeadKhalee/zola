@@ -10,6 +10,7 @@ const schema = z.object({
   DB_SET_ROLE: z.string().default('service_role'),
   SUPABASE_URL: z.string().optional().default(''),
   SUPABASE_PUBLISHABLE_KEY: z.string().optional().default(''),
+  KYC_DATA_ENCRYPTION_KEY: z.string().optional().default(''),
   LOCAL_AUTH_STUB_SYNC: bool(false),
   SUPABASE_JWKS_URL: z.string().optional().default(''),
   SUPABASE_JWT_SECRET: z.string().optional().default(''),
@@ -39,6 +40,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('Set SUPABASE_JWKS_URL or SUPABASE_JWT_SECRET to verify Supabase access tokens');
   }
   if (cfg.NODE_ENV === 'production') {
+    if (Buffer.from(cfg.KYC_DATA_ENCRYPTION_KEY, 'base64').length !== 32) {
+      throw new Error('KYC_DATA_ENCRYPTION_KEY must be a base64-encoded 32-byte key in production');
+    }
     if (cfg.PROVIDER_WEBHOOK_SECRET_MOCK === 'change-me-dev-only') {
       throw new Error('Refusing to start in production with the default mock webhook secret');
     }

@@ -85,6 +85,8 @@ class _RewardsScreenState extends State<RewardsScreen> {
                       .then((_) => _refresh()),
                 ),
                 if (progress != null) _PayoutProgressCard(progress: progress),
+                const ZolaSectionHeading('Transaction processing'),
+                const ZolaPayoutHoursNotice(),
                 const ZolaSectionHeading('Payouts'),
                 if (payouts.isEmpty)
                   const ZolaEmptyState(

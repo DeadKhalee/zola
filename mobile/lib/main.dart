@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config.dart';
 import 'core/api_client.dart';
+import 'core/app_preferences.dart';
 import 'core/referral_link.dart';
 import 'core/zola_theme.dart';
 import 'screens/admin_preview_screen.dart';
@@ -15,6 +16,7 @@ Future<void> main() async {
     runApp(const AdminPreviewApp());
     return;
   }
+  await AppPreferences.instance.load();
   await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
   runApp(const ZolaApp());
 }
@@ -22,12 +24,22 @@ Future<void> main() async {
 class ZolaApp extends StatelessWidget {
   const ZolaApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'Zola',
-        debugShowCheckedModeBanner: false,
-        theme: buildZolaTheme(),
-        themeMode: ThemeMode.light,
-        home: const AuthGate(),
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: AppPreferences.instance,
+        builder: (context, _) {
+          final preferences = AppPreferences.instance;
+          return MaterialApp(
+            title: 'Zola',
+            debugShowCheckedModeBanner: false,
+            theme: buildZolaTheme(highContrast: preferences.highContrast),
+            themeMode: ThemeMode.light,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(preferences.textScale)),
+              child: child ?? const SizedBox.shrink(),
+            ),
+            home: const AuthGate(),
+          );
+        },
       );
 }
 
@@ -56,19 +68,49 @@ class _ProfileGateState extends State<ProfileGate> {
   late Future<dynamic> _me = ApiClient.instance.get('/me');
   void _reload() => setState(() { _me = ApiClient.instance.get('/me'); });
 
+  Future<void> _signInAgain() async {
+    await Supabase.instance.client.auth.signOut(scope: SignOutScope.local);
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<dynamic>(
         future: _me,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) return const Scaffold(body: Center(child: CircularProgressIndicator()));
           if (snap.hasError) {
+            final sessionRejected = snap.error is ApiException &&
+                (snap.error as ApiException).status == 401;
             return Scaffold(
               body: Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(friendly(snap.error!)),
-                  const SizedBox(height: 12),
-                  FilledButton(onPressed: _reload, child: const Text('Retry')),
-                ]),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text(
+                        sessionRejected
+                            ? 'Your saved sign-in has expired. Sign in again to continue.'
+                            : friendly(snap.error!),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      if (sessionRejected) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: _signInAgain,
+                            child: const Text('Sign in again'),
+                          ),
+                        ),
+                        TextButton(onPressed: _reload, child: const Text('Retry')),
+                      ] else
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(onPressed: _reload, child: const Text('Retry')),
+                        ),
+                    ]),
+                  ),
+                ),
               ),
             );
           }

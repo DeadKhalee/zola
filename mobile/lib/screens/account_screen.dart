@@ -2,8 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
+import '../core/app_preferences.dart';
 import '../core/zola_theme.dart';
 import '../core/zola_ui.dart';
+import 'activity_screen.dart';
+import 'settings_screen.dart';
+import 'profile_settings_screen.dart';
+import 'identity_verification_screen.dart';
 
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key});
@@ -53,30 +58,20 @@ class _AccountScreenState extends State<AccountScreen> {
     }
   }
 
-  Future<void> _startIdentityCheck() async {
+  Future<void> _editProfile() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const ProfileSettingsScreen()),
+    );
+    if (changed == true) await _refresh();
+  }
+
+  Future<void> _startIdentityCheck(Map<String, dynamic> profile) async {
     setState(() => _startingIdentity = true);
     try {
-      final session = await ApiClient.instance.post('/identity/sessions');
-      final provider = session['provider'] as String? ?? '';
-      final rawUrl = session['session_url'] as String? ?? '';
-      await _refresh();
-      if (!mounted) return;
-
-      final uri = Uri.tryParse(rawUrl);
-      if (provider == 'mock' || uri == null || uri.scheme != 'https') {
-        throw Exception('A secure verification session is not available. No identity documents were submitted. Please contact support.');
-      }
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (opened) await _refresh();
-      if (!opened && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('We could not open the verification page. Please try again.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendly(e))));
-      }
+      final submitted = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => IdentityVerificationScreen(profile: profile)),
+      );
+      if (submitted == true) await _refresh();
     } finally {
       if (mounted) setState(() => _startingIdentity = false);
     }
@@ -164,6 +159,7 @@ class _AccountScreenState extends State<AccountScreen> {
         }
 
         final data = snapshot.data!;
+        final copy = AppPreferences.instance;
         final profile = data.me['profile'] as Map<String, dynamic>? ?? {};
         final kyc = data.eligibility['kyc'] as Map<String, dynamic>? ?? {};
         final actions = data.eligibility['actions'] as Map<String, dynamic>? ?? {};
@@ -191,6 +187,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 subtitle: 'Your identity, security and privacy settings in one place.',
               ),
               _ProfileCard(name: name, email: email, country: country),
+              _AccountAction(icon: Icons.edit_outlined, title: 'Edit profile', detail: 'Update your display name and mobile number.', onTap: () => _editProfile()),
               const ZolaSectionHeading('Account status'),
               ZolaPanel(
                 padding: EdgeInsets.zero,
@@ -227,7 +224,26 @@ class _AccountScreenState extends State<AccountScreen> {
                 reason: kyc['reason'] as String?,
                 verificationAvailable: kyc['verification_available'] == true,
                 busy: _startingIdentity,
-                onStart: _startIdentityCheck,
+                onStart: () => _startIdentityCheck(profile),
+              ),
+              ZolaSectionHeading(copy.text('Activity & preferences', 'Zochitika ndi zokonda')),
+              ZolaPanel(
+                padding: EdgeInsets.zero,
+                child: Column(children: [
+                  _AccountAction(
+                    icon: Icons.timeline_rounded,
+                    title: copy.text('Activity timeline', 'Mbiri ya zochitika'),
+                    detail: copy.text('Review task, reward, payout and membership updates.', 'Onani zosintha za ntchito, mphotho, ndalama zotuluka ndi umembala.'),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ActivityScreen())),
+                  ),
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  _AccountAction(
+                    icon: Icons.tune_rounded,
+                    title: copy.text('Language & accessibility', 'Chiyankhulo ndi kupezeka'),
+                    detail: copy.text('Choose language, text size and contrast.', 'Sankhani chiyankhulo, kukula kwa mawu ndi kusiyanitsa mitundu.'),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                  ),
+                ]),
               ),
               const ZolaSectionHeading('Privacy and data'),
               ZolaPanel(
@@ -397,37 +413,37 @@ class _IdentityCard extends StatelessWidget {
     required this.onStart,
   });
 
-  bool get _canStart => verificationAvailable && const {'not_started', 'pending', 'more_information', 'rejected', 'expired'}.contains(status);
+  bool get _canStart => verificationAvailable && const {'not_started', 'more_information', 'rejected', 'expired'}.contains(status);
 
   String get _message {
     if (!verificationAvailable && status != 'approved') {
-      return 'No approved identity provider is connected for this market yet. You can preview campaign details, but accepting a task requires provider verification and approval. Do not send identity documents through chat or email.';
+      return 'The identity details form is not available right now. Please try again later.';
     }
     switch (status) {
       case 'approved':
-        return 'Your identity has been confirmed. Features still depend on what is available in your country.';
+        return 'Your submitted details have been approved by a reviewer. Features still depend on what is available in your country.';
       case 'pending':
-        return 'Your identity check is being reviewed. Identity approval is one requirement; access also depends on market and account checks.';
+        return 'Your details are in the review queue. The target is about 2–3 minutes while a reviewer is available.';
       case 'more_information':
-        return 'The verification provider needs more information to finish reviewing your identity.';
+        return 'A reviewer needs an update. Open the form to correct and resubmit your details.';
       case 'rejected':
         return (reason == null || reason!.isEmpty)
-            ? 'The verification provider could not confirm your identity. You can start another check.'
+            ? 'Your details were not approved. Review the note below, update the form and submit again.'
             : reason!;
       case 'expired':
-        return 'Your previous identity check has expired. Start a new check to continue.';
+        return 'Your previous identity review has expired. Submit updated details to continue.';
       case 'restricted':
       case 'escalated':
         return 'Your case needs a specialist review. Contact support if you need an update.';
       default:
-        return 'Verify your identity to access features available in your country. When live checks are enabled, documents go directly to the verification provider.';
+        return 'Submit your contact and identity details for an authorised reviewer. You do not need to upload an ID image.';
     }
   }
 
   String get _buttonLabel {
-    if (status == 'pending' || status == 'more_information') return 'Continue identity check';
-    if (status == 'rejected' || status == 'expired') return 'Start a new check';
-    return 'Verify my identity';
+    if (status == 'more_information') return 'Update identity details';
+    if (status == 'rejected' || status == 'expired') return 'Submit updated details';
+    return 'Submit identity details';
   }
 
   @override
@@ -453,17 +469,8 @@ class _IdentityCard extends StatelessWidget {
         Text(_message, style: Theme.of(context).textTheme.bodyMedium),
         if (status != 'approved' && verificationAvailable) ...[
           const SizedBox(height: 13),
-          const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(Icons.checklist_rounded, size: 17, color: ZolaPalette.forest),
-            SizedBox(width: 8),
-            Expanded(child: Text(
-              'Have your National ID or passport ready. The secure provider will show which documents are accepted in your country.',
-              style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.4),
-            )),
-          ]),
-          const SizedBox(height: 8),
           const Text(
-            'Your documents are sent directly to the provider. Zola does not collect identity photos in this app.',
+            'You will enter your National ID or passport number in the secure form. No identity image is uploaded.',
             style: TextStyle(color: ZolaPalette.muted, fontSize: 12, height: 1.4),
           ),
         ],
@@ -476,7 +483,7 @@ class _IdentityCard extends StatelessWidget {
               icon: busy
                   ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2, color: ZolaPalette.surface))
                   : const Icon(Icons.arrow_forward_rounded, size: 18),
-              label: Text(busy ? 'Preparing secure check…' : _buttonLabel),
+              label: Text(busy ? 'Opening identity form…' : _buttonLabel),
             ),
           ),
         ] else if (attention) ...[
@@ -490,7 +497,7 @@ class _IdentityCard extends StatelessWidget {
             SizedBox(width: 7),
             Expanded(
               child: Text(
-                'Zola does not ask you to send identity documents in chat or by email.',
+                'Never send identity numbers or documents through chat or email.',
                 style: TextStyle(color: ZolaPalette.muted, fontSize: 11, height: 1.35),
               ),
             ),
@@ -529,10 +536,3 @@ class _AccountAction extends StatelessWidget {
         onTap: onTap,
       );
 }
-
-
-
-
-
-
-

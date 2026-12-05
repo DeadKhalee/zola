@@ -88,7 +88,7 @@ export default function SetPasswordPage() {
   }
 
   return (
-    <main style={{ maxWidth: 460, margin: '10vh auto', padding: 16 }}>
+    <main className="auth-page"><section className="auth-card"><div className="auth-brand"><span className="brand-mark">z</span><span>Zola staff access</span></div>
       {step === 'password' && (
         <>
           <h1>Create your admin password</h1>
@@ -126,6 +126,6 @@ export default function SetPasswordPage() {
           <Link href="/login?setup=done">Go to sign in</Link>
         </>
       )}
-    </main>
+    </section></main>
   );
 }

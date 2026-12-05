@@ -1,32 +1,62 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-
-const NAV = [['/', 'Overview'], ['/markets', 'Markets'], ['/kyc', 'KYC'], ['/campaigns', 'Campaigns'], ['/submissions', 'Submissions'], ['/support', 'Support'], ['/payouts', 'Payouts'], ['/reconciliation', 'Reconciliation'], ['/finance', 'Finance'], ['/risk', 'Risk'], ['/audit', 'Audit'], ['/roles', 'Roles']];
+import { AdminNav } from './admin_nav';
 
 export function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="shell">
-      <nav>
-        <b>Zola Admin</b>
-        {NAV.map(([href, label]) => <Link key={href} href={href}>{label}</Link>)}
-        <form action="/login/logout" method="post"><button className="link">Sign out</button></form>
-      </nav>
-      <main><h1>{title}</h1>{children}</main>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <Link className="brand" href="/" aria-label="Zola operations overview">
+          <span className="brand-mark">z</span>
+          <span><b>Zola</b><small>OPERATIONS CONSOLE</small></span>
+        </Link>
+        <AdminNav />
+        <div className="sidebar-note">
+          <span className="sidebar-note-icon">✓</span>
+          <div><b>Trust comes first</b><p>Rewards are funded by verified campaign work.</p></div>
+        </div>
+      </aside>
+      <div className="workspace">
+        <header className="topbar">
+          <div className="topbar-heading"><span className="eyebrow">STAFF WORKSPACE</span><h1>{title}</h1></div>
+          <div className="topbar-actions">
+            <span className="security-label"><i /> Secure console</span>
+            <form action="/login/logout" method="post"><button className="signout">Sign out</button></form>
+          </div>
+        </header>
+        <main className="page-content">{children}</main>
+        <footer className="workspace-footer"><span>Zola operations</span><span>Internal access · Actions are permission-checked and audited</span></footer>
+      </div>
     </div>
   );
 }
 
 export function Table({ rows, cols }: { rows: any[]; cols?: string[] }) {
-  if (!rows?.length) return <p className="muted">Nothing here.</p>;
+  if (!rows?.length) return <p className="muted empty-state">Nothing to show yet.</p>;
   const keys = cols ?? Object.keys(rows[0]);
   return (
-    <div className="scroll"><table><thead><tr>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i}>{keys.map((k) => <td key={k}>{fmt(r[k])}</td>)}</tr>)}</tbody></table></div>
+    <div className="scroll"><table><thead><tr>{keys.map((key) => <th key={key}>{humanize(key)}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={row.id ?? index}>{keys.map((key) => <td key={key}>{formatCell(key, row[key])}</td>)}</tr>)}</tbody></table></div>
   );
 }
-const fmt = (v: any) => v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+
+function humanize(value: string) {
+  return value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function formatCell(key: string, value: any): ReactNode {
+  if (value === null || value === undefined || value === '') return <span className="muted">—</span>;
+  if (typeof value === 'boolean') return <span className={'table-badge ' + (value ? 'badge-good' : 'badge-muted')}>{value ? 'Enabled' : 'Off'}</span>;
+  if (typeof value === 'object') return <code className="table-json">{JSON.stringify(value)}</code>;
+  if (typeof value === 'string' && /_id$/.test(key) && /^[0-9a-f-]{36}$/i.test(value)) return <code title={value}>{value.slice(0, 8)}…</code>;
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\d[T ]/.test(value)) {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) return <time dateTime={value}>{date.toLocaleString()}</time>;
+  }
+  return String(value);
+}
 
 export function Flash({ msg }: { msg?: string }) {
-  return msg ? <p className={msg === 'Done.' ? 'ok' : 'err'}>{msg}</p> : null;
+  return msg ? <p className={msg === 'Done.' ? 'flash flash-ok' : 'flash flash-error'} role="status">{msg}</p> : null;
 }
-export const Card = ({ title, children }: { title: string; children: ReactNode }) => <section className="card"><h3>{title}</h3>{children}</section>;
+export const Card = ({ title, children }: { title: string; children: ReactNode }) => <section className="card"><div className="card-heading"><h2>{title}</h2></div>{children}</section>;

@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { config } from '../config';
 import { q, tx } from '../db';
 import { mustProvider } from '../providers';
+import { nextPayoutProcessingStart } from './business_hours';
 
 /** Screening: scoped, reason-coded, owned, review-dated holds only — never a blanket product lock (AC-10, AC-19). */
 export async function screenPayout(payoutId: string) {
@@ -75,6 +76,22 @@ export async function submitPayout(payoutId: string) {
   if (attemptNo) await sendToProvider(payoutId, attemptNo);
 }
 
+/** Provider status checks may run at any time; any resubmission uses the business-hours queue. */
+export async function retrySubmitPayout(payoutId: string) {
+  const attemptNo = await tx(async (c) => {
+    const p = (await c.query(`select * from payout_requests where id=$1 for update`, [payoutId])).rows[0];
+    if (!p || !['submitted', 'processing'].includes(p.state)) return null;
+    const held = (await c.query(`select 1 from risk_holds where subject_type='payout' and subject_id=$1 and released_at is null`, [payoutId])).rowCount;
+    if (held) return null;
+    const attempts = Number((await c.query(`select count(*)::int n from payout_attempts where payout_id=$1`, [payoutId])).rows[0].n);
+    if (attempts >= 5) return null;
+    const n = attempts + 1;
+    await c.query(`insert into payout_attempts (payout_id, attempt_no, provider_request_ref) values ($1::uuid,$2,($1::uuid)::text)`, [payoutId, n]);
+    return n;
+  });
+  if (attemptNo) await sendToProvider(payoutId, attemptNo);
+}
+
 /** Timeout => unknown. Query the provider (by our stable idempotency key) BEFORE ever resending. */
 export async function pollPayout(payoutId: string) {
   const p = (await q(`select * from payout_requests where id=$1`, [payoutId])).rows[0];
@@ -87,9 +104,14 @@ export async function pollPayout(payoutId: string) {
       await q(`insert into risk_cases (subject_type, subject_id, category, severity, reason) values ('payout',$1,'payout_unknown_state','high','Provider has no record after repeated sends')`, [payoutId]);
       return;
     }
-    const n = attempts + 1;
-    await q(`insert into payout_attempts (payout_id, attempt_no, provider_request_ref) values ($1::uuid,$2,($1::uuid)::text)`, [payoutId, n]);
-    return sendToProvider(payoutId, n);                         // same provider idempotency key => no duplicate payout
+    const nextWindow = nextPayoutProcessingStart();
+    if (nextWindow) {
+      const nextAttempt = attempts + 1;
+      await q(`select outbox_enqueue('payout.retry_submit','payout_request',$1,$2::jsonb,$3,$4)`,
+        [payoutId, JSON.stringify({ payout_id: payoutId }), `payout_retry_submit:${payoutId}:${nextAttempt}`, nextWindow.toISOString()]);
+      return;
+    }
+    return retrySubmitPayout(payoutId);                         // provider resubmission stays inside working hours
   }
   const polled = st.status as 'processing' | 'paid' | 'failed';
   await tx((c) => applyProviderPayoutStatus(c, payoutId, polled, { providerTxnRef: st.providerTxnRef, failureCode: st.failureCode, evidence: 'poll' }));

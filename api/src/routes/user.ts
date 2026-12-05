@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { q, tx } from '../db';
 import { AppError } from '../errors';
 import { requireAuth } from '../middleware/auth';
 import { decodeCursor, encodeCursor, h, idem, pageSize } from '../lib/http';
 import { canonicalJson, sha256 } from '../lib/crypto';
 import { getProvider, mustProvider } from '../providers';
+import { decryptIdentityNumber, encryptIdentityNumber } from '../lib/identity_encryption';
 import { LOCAL_DEMO_CAMPAIGNS } from '../services/demo_campaigns';
 
 export const user = Router();
@@ -106,7 +107,7 @@ const NEXT_STEP: Record<string, string> = {
 };
 
 user.get('/me', requireAuth, h(async (req) => {
-  const r = await q(`select user_id, country_code, display_name, locale, timezone, account_state, created_at from profiles where user_id=$1`, [req.auth!.userId]);
+  const r = await q(`select user_id, country_code, legal_first_name, legal_last_name, display_name, date_of_birth, phone_e164, locale, timezone, account_state, created_at from profiles where user_id=$1`, [req.auth!.userId]);
   return { user_id: req.auth!.userId, email: req.auth!.email, profile: r.rows[0] ?? null };
 }));
 
@@ -154,6 +155,20 @@ user.get('/me/referrals', requireAuth, h(async (req) => {
     referrals,
   };
 }));
+user.patch('/me/profile', requireAuth, h(async (req) => {
+  const b = z.object({
+    display_name: z.string().trim().min(1).max(60),
+    phone_e164: z.string().trim().regex(/^\+[1-9]\d{6,14}$/).nullable(),
+  }).parse(req.body);
+  const r = await q(
+    `update profiles set display_name=$2, phone_e164=$3 where user_id=$1
+       returning display_name, phone_e164, locale, timezone`,
+    [req.auth!.userId, b.display_name, b.phone_e164],
+  );
+  if (!r.rows[0]) throw new AppError('PROFILE_INCOMPLETE', 403, 'Complete your account setup first.');
+  return r.rows[0];
+}));
+
 user.get('/me/eligibility', requireAuth, h(async (req) => {
   const uid = req.auth!.userId;
   const actions: Record<string, any> = {};
@@ -169,14 +184,14 @@ user.get('/me/eligibility', requireAuth, h(async (req) => {
     resets_at: quota.resets_at,
     membership_name: quota.membership_name,
   } : null;
-  const kyc = (await q(`select status, decision_reason_safe, expires_at, provider_code from kyc_cases where user_id=$1 order by created_at desc limit 1`, [uid])).rows[0];
+  const kyc = (await q(`select status, decision_reason_safe, expires_at, provider_code, next_review_at from kyc_cases where user_id=$1 order by created_at desc limit 1`, [uid])).rows[0];
   const configuredProvider = (await q(
     `select pc.provider_code from profiles p left join lateral market_current(p.country_code) m on true
        left join provider_configs pc on pc.id = m.provider_config_id where p.user_id=$1`,
     [uid],
   )).rows[0]?.provider_code as string | undefined;
   const identityProviderCode = (kyc?.provider_code ?? configuredProvider) as string | undefined;
-  const verificationAvailable = !!identityProviderCode && identityProviderCode !== 'mock' && !!getProvider(identityProviderCode);
+  const verificationAvailable = true; // Manual identity intake does not require a third-party provider.
   return {
     actions,
     kyc: {
@@ -184,11 +199,99 @@ user.get('/me/eligibility', requireAuth, h(async (req) => {
       reason: kyc?.decision_reason_safe ?? null,
       expires_at: kyc?.expires_at ?? null,
       provider_code: identityProviderCode ?? null,
+      next_review_at: kyc?.next_review_at ?? null,
       verification_available: verificationAvailable,
     },
   };
 }));
 
+const identityIntakeBody = z.object({
+  address_line1: z.string().trim().min(3).max(160),
+  address_line2: z.string().trim().max(160).optional(),
+  city: z.string().trim().min(2).max(80),
+  region: z.string().trim().min(2).max(80),
+  postal_code: z.string().trim().max(24).optional(),
+  phone_e164: z.string().trim().regex(/^\+[1-9]\d{6,14}$/),
+  document_type: z.enum(['national_id', 'passport']),
+  document_number: z.string().trim().min(5).max(40)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9 -]{3,38}[A-Za-z0-9]$/)
+    .refine((value) => value.replace(/[^a-z0-9]/gi, '').length >= 5, 'Enter at least five letters or numbers.'),
+});
+
+user.post('/identity/submissions', requireAuth, h(async (req) => {
+  const b = identityIntakeBody.parse(req.body);
+  const uid = req.auth!.userId;
+  return tx(async (c) => {
+    const profile = (await c.query(
+      `select country_code, date_of_birth,
+              (date_of_birth <= current_date - interval '18 years') as age_eligible
+         from profiles where user_id=$1 for update`,
+      [uid],
+    )).rows[0];
+    if (!profile) throw new AppError('PROFILE_INCOMPLETE', 403, 'Complete your account setup first.');
+    if (!profile.age_eligible) throw new AppError('AGE_NOT_ELIGIBLE', 403, 'You must be at least 18 to submit identity details.');
+    const confirmed = (await c.query(
+      `select email_confirmed_at is not null ok from auth.users where id=$1`,
+      [uid],
+    )).rows[0]?.ok;
+    if (!confirmed) throw new AppError('EMAIL_UNVERIFIED', 403, 'Please verify your email address first.');
+
+    const openCase = (await c.query(
+      `select id, provider_code, status from kyc_cases
+        where user_id=$1 and status in ('pending','more_information')
+        order by created_at desc limit 1 for update`,
+      [uid],
+    )).rows[0];
+    if (openCase && (openCase.provider_code !== 'manual_review' || openCase.status === 'pending')) {
+      throw new AppError('IDENTITY_REVIEW_PENDING', 409, 'Your identity details are already being reviewed.');
+    }
+
+    const caseId = openCase?.id ?? randomUUID();
+    const context = [uid, caseId, profile.country_code].join(':');
+    const encrypted = encryptIdentityNumber(b.document_number, context);
+
+    if (openCase) {
+      await c.query(
+        `update kyc_cases set status='pending', document_type=$2, decision_code=null,
+           decision_reason_safe=null, reviewer_id=null, second_reviewer_id=null,
+           next_review_at=now()+interval '3 minutes' where id=$1`,
+        [caseId, b.document_type],
+      );
+    } else {
+      await c.query(
+        `insert into kyc_cases
+           (id, user_id, country_code, provider_code, provider_case_ref, status, risk_tier, document_type, next_review_at)
+         values ($1,$2,$3,'manual_review',$1,'pending','standard',$4,now()+interval '3 minutes')`,
+        [caseId, uid, profile.country_code, b.document_type],
+      );
+    }
+
+    await c.query(
+      `insert into kyc_identity_intake
+         (case_id, user_id, country_code, address_line1, address_line2, city, region, postal_code,
+          phone_e164, document_type, document_number_ciphertext, document_number_iv,
+          document_number_auth_tag, document_number_last4, document_number_fingerprint)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       on conflict (case_id) do update set
+         country_code=excluded.country_code, address_line1=excluded.address_line1,
+         address_line2=excluded.address_line2, city=excluded.city, region=excluded.region,
+         postal_code=excluded.postal_code, phone_e164=excluded.phone_e164,
+         document_type=excluded.document_type,
+         document_number_ciphertext=excluded.document_number_ciphertext,
+         document_number_iv=excluded.document_number_iv,
+         document_number_auth_tag=excluded.document_number_auth_tag,
+         document_number_last4=excluded.document_number_last4,
+         document_number_fingerprint=excluded.document_number_fingerprint,
+         submitted_at=now()`,
+      [caseId, uid, profile.country_code, b.address_line1, b.address_line2 ?? null,
+        b.city, b.region, b.postal_code ?? null, b.phone_e164, b.document_type,
+        encrypted.ciphertext, encrypted.iv, encrypted.authTag, encrypted.last4, encrypted.fingerprint],
+    );
+    await c.query(`update profiles set phone_e164=$2 where user_id=$1`, [uid, b.phone_e164]);
+    const due = (await c.query(`select next_review_at from kyc_cases where id=$1`, [caseId])).rows[0];
+    return { case_id: caseId, status: 'pending', review_target: '2–3 minutes', review_due_at: due.next_review_at };
+  });
+}));
 // ---------------------------------------------------------------- identity (provider-led KYC)
 user.post('/identity/sessions', requireAuth, h(async (req) => {
   const uid = req.auth!.userId;
@@ -483,9 +586,27 @@ user.get('/memberships', h(async (req) => {
 }));
 
 user.get('/me/memberships', requireAuth, h(async (req) => {
-  const r = await q(`select m.id, m.state, m.starts_at, m.ends_at, m.auto_renew, p.display_name, p.code,
-                           p.feature_entitlements, p.price_minor, p.currency
-                      from memberships m join membership_products p on p.id = m.product_id
+  const r = await q(`select m.id, m.product_id, m.state, m.approval_state, m.starts_at, m.ends_at, m.auto_renew, p.display_name, p.code,
+                           p.feature_entitlements, p.price_minor, p.currency,
+                           latest_payment.state as latest_payment_state, latest_payment.paid_at as latest_payment_at,
+                           pending.id as pending_upgrade_id, pending.to_product_id as pending_upgrade_product_id,
+                           pending.target_name as pending_upgrade_name, pending.amount_minor as pending_upgrade_amount_minor,
+                           pending.currency as pending_upgrade_currency, pending.state as pending_upgrade_state,
+                           pending.payment_state as pending_upgrade_payment_state
+                      from memberships m join membership_products p on p.id=m.product_id
+                      left join lateral (
+                        select pay.state, pay.paid_at from membership_payments pay where pay.membership_id=m.id
+                         order by pay.created_at desc limit 1
+                      ) latest_payment on true
+                      left join lateral (
+                        select u.id, u.to_product_id, target.display_name as target_name, u.amount_minor, u.currency,
+                               u.state, pay.state as payment_state
+                          from membership_upgrades u join membership_payments pay on pay.id=u.payment_id
+                          join membership_products target on target.id=u.to_product_id
+                         where u.membership_id=m.id and u.state in ('pending','pending_approval')
+                           and pay.state in ('pending','settled')
+                         order by u.created_at desc limit 1
+                      ) pending on true
                      where m.user_id=$1 order by m.created_at desc`, [req.auth!.userId]);
   return r.rows;
 }));
@@ -493,13 +614,30 @@ user.get('/me/memberships', requireAuth, h(async (req) => {
 user.post('/memberships/checkout', requireAuth, idem('membership.checkout', async (req, res) => {
   const b = z.object({ product_id: z.string().uuid() }).parse(req.body);
   const uid = req.auth!.userId;
-  const pay = (await q(`select * from create_membership_checkout($1,$2,'mock',$3)`, [uid, b.product_id, req.header('idempotency-key')])).rows[0];
+  const checkoutKey = uid + ':membership_purchase:' + req.header('idempotency-key');
+  const pay = (await q(`select * from create_membership_checkout($1,$2,'mock',$3)`, [uid, b.product_id, checkoutKey])).rows[0];
   const s = await mustProvider(pay.provider_code).createMembershipCheckout({ paymentId: pay.id, amountMinor: pay.amount_minor, currency: pay.currency, userId: uid });
   res.status(201);
-  // entitlements are granted ONLY after settled payment (webhook), never at checkout creation
-  return { payment_id: pay.id, membership_id: pay.membership_id, amount: { amount_minor: pay.amount_minor, currency: pay.currency }, checkout_url: s.checkoutUrl };
+  // A settled payment enters the admin approval queue; entitlements remain inactive until approval.
+  return { payment_id: pay.id, membership_id: pay.membership_id, provider_code: pay.provider_code, amount: { amount_minor: pay.amount_minor, currency: pay.currency }, checkout_url: s.checkoutUrl };
 }));
 
+user.post('/memberships/upgrade-checkout', requireAuth, idem('membership.upgrade', async (req, res) => {
+  const b = z.object({ membership_id: z.string().uuid(), product_id: z.string().uuid() }).parse(req.body);
+  const uid = req.auth!.userId;
+  const checkoutKey = uid + ':membership_upgrade:' + req.header('idempotency-key');
+  const pay = (await q(`select * from create_membership_upgrade_checkout($1,$2,$3,'mock',$4)`,
+    [uid, b.membership_id, b.product_id, checkoutKey])).rows[0];
+  const session = await mustProvider(pay.provider_code).createMembershipCheckout({
+    paymentId: pay.id, amountMinor: pay.amount_minor, currency: pay.currency, userId: uid,
+  });
+  res.status(201);
+  return {
+    payment_id: pay.id, membership_id: pay.membership_id, provider_code: pay.provider_code,
+    amount: { amount_minor: pay.amount_minor, currency: pay.currency }, checkout_url: session.checkoutUrl,
+    note: 'After provider settlement, an admin must approve the upgrade. The current membership end date is retained.',
+  };
+}));
 user.post('/memberships/:id/cancel', requireAuth, h(async (req) => {
   z.string().uuid().parse(req.params.id);
   const r = await q(`select * from cancel_membership($1,$2,$3)`, [req.auth!.userId, req.params.id, 'user_cancelled']);
@@ -514,10 +652,14 @@ const NOTIFICATION_COPY: Record<string, { title: string; body: string; destinati
   payout_failed: { title: 'Payout needs attention', body: 'Your payout could not be completed. Review your rewards page or contact support.', destination: 'rewards' },
   payout_returned: { title: 'Payout returned', body: 'The payment provider returned your payout. The balance is available again.', destination: 'rewards' },
   payout_cancelled: { title: 'Payout cancelled', body: 'Your payout request was cancelled.', destination: 'rewards' },
-  identity_approved: { title: 'Identity confirmed', body: 'Your identity check is approved. Task access still depends on your country and account eligibility.', destination: 'account' },
-  identity_rejected: { title: 'Identity check update', body: 'We could not confirm your identity. Check your account for the next step or contact support.', destination: 'account' },
-  identity_more_information: { title: 'More identity information needed', body: 'Continue your secure identity check with the verification provider.', destination: 'account' },
-  identity_expired: { title: 'Identity check expired', body: 'Start a new secure identity check when you are ready.', destination: 'account' },
+  membership_approval_pending: { title: 'Payment confirmed', body: 'Your selected rank is waiting for admin approval. It becomes active after review.', destination: 'membership' },
+  membership_upgrade_approval_pending: { title: 'Upgrade payment confirmed', body: 'Your selected higher rank is waiting for admin approval. Your current task allowance remains active during review.', destination: 'membership' },
+  membership_activated: { title: 'Rank approved', body: 'Your selected rank is now active and its task allowance is available.', destination: 'membership' },
+  membership_upgrade_settled: { title: 'Rank approved', body: 'Your higher task allowance is now active for the remainder of your current membership term.', destination: 'membership' },
+  identity_approved: { title: 'Identity details approved', body: 'The details you submitted passed account review. Access still depends on your country and account eligibility.', destination: 'account' },
+  identity_rejected: { title: 'Identity review update', body: 'We could not approve the details you submitted. Check your account for the next step or contact support.', destination: 'account' },
+  identity_more_information: { title: 'More identity details needed', body: 'A reviewer needs an update to your submitted details. Open the account verification form to continue.', destination: 'account' },
+  identity_expired: { title: 'Identity review expired', body: 'Open the account verification form to submit updated details.', destination: 'account' },
   identity_restricted: { title: 'Identity check update', body: 'Your case needs specialist review. Contact support if you need an update.', destination: 'support' },
   identity_in_review: { title: 'Identity check in review', body: 'Your identity case needs additional review. We will update you when it is complete.', destination: 'account' },
   support_reply: { title: 'Support replied', body: 'There is a new reply to your support request.', destination: 'support' },

@@ -55,7 +55,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   late final List<Widget> _pages = [
-    TasksScreen(onOpenAccount: _openAccount),
+    TasksScreen(onOpenAccount: _openAccount, onOpenRewards: _openRewards),
     const RewardsScreen(),
     const MembershipScreen(),
     const ReferralsScreen(),
@@ -63,14 +63,9 @@ class _HomeShellState extends State<HomeShell> {
   ];
 
   void _openAccount() => setState(() => _index = 4);
+  void _openRewards() => setState(() => _index = 1);
   static const _labels = ['Explore', 'Rewards', 'Membership', 'Referrals', 'Account'];
-  static const _icons = [
-    Icons.explore_outlined,
-    Icons.account_balance_wallet_outlined,
-    Icons.workspace_premium_outlined,
-    Icons.group_add_outlined,
-    Icons.person_outline_rounded,
-  ];
+
 
   @override
   Widget build(BuildContext context) {
@@ -175,7 +170,7 @@ class _DesktopNavigation extends StatelessWidget {
             const Spacer(),
             Container(
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: Colors.white.withOpacity(.08), borderRadius: BorderRadius.circular(16), border: Border.all(color: Colors.white.withOpacity(.1))),
+              decoration: BoxDecoration(color: Colors.white.withValues(alpha: .08), borderRadius: BorderRadius.circular(16), border: Border.all(color: Colors.white.withValues(alpha: .1))),
               child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Icon(Icons.verified_outlined, color: ZolaPalette.brass, size: 18),
                 SizedBox(width: 9),
@@ -196,7 +191,7 @@ class _NavigationItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-        color: selected ? Colors.white.withOpacity(.12) : Colors.transparent,
+        color: selected ? Colors.white.withValues(alpha: .12) : Colors.transparent,
         borderRadius: BorderRadius.circular(13),
         child: InkWell(
           onTap: onTap,
