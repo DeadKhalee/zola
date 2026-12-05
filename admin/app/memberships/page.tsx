@@ -16,6 +16,17 @@ const approveSelection = async (fd: FormData) => {
   redirect(`/memberships?notice=${encodeURIComponent(notice)}`);
 };
 
+const confirmSettlement = async (fd: FormData) => {
+  'use server';
+  const paymentId = String(fd.get('payment_id'));
+  const notice = await run(() => post('/admin/memberships/payments/' + paymentId + '/confirm-settlement', {
+    provider_ref: String(fd.get('provider_ref')),
+    confirmed_received: fd.get('confirmed_received') === 'on',
+    reason: String(fd.get('reason')),
+  }));
+  revalidatePath('/memberships');
+  redirect('/memberships?payment_state=settled&notice=' + encodeURIComponent(notice));
+};
 function money(minor: string | number, currency: string, exponent: number) {
   const amount = BigInt(minor);
   const scale = 10n ** BigInt(exponent);
@@ -55,17 +66,6 @@ export default async function Memberships({ searchParams }: { searchParams: { st
     ends: row.ends_at,
     created: row.created_at,
   }));
-  const paymentRows = payments.map((row: any) => ({
-    id: row.id,
-    member: row.user_id,
-    plan: row.display_name,
-    country: row.country_code,
-    payment_type: row.payment_type === 'rank_upgrade' ? `${row.from_rank} → ${row.to_rank}` : 'Initial purchase',
-    amount: money(row.amount_minor, row.currency, row.minor_exponent),
-    state: row.state,
-    settled: row.paid_at,
-    created: row.created_at,
-  }));
 
   return (
     <Shell title="Memberships">
@@ -84,7 +84,18 @@ export default async function Memberships({ searchParams }: { searchParams: { st
           <div className="product-card-top"><span className="status-tag status-pending">Payment settled · review needed</span><span className="product-country">{row.country_code}</span></div>
           <h3>{row.selected_rank}</h3>
           {row.request_type === 'rank_upgrade' && <p>Upgrade from {row.from_rank}</p>}
-          <p>Member: <code>{row.user_id}</code></p>
+          <div className="identity-confirmation">
+            <b>Confirm this member</b>
+            <dl className="meta-list">
+              <dt>Legal name</dt><dd>{[row.legal_first_name, row.legal_last_name].filter(Boolean).join(' ') || 'Not provided'}</dd>
+              <dt>Display name</dt><dd>{row.display_name || 'Not set'}</dd>
+              <dt>Email</dt><dd>{row.member_email || 'Not available'} · {row.email_verified ? 'verified' : 'not verified'}</dd>
+              <dt>Phone</dt><dd>{row.phone_e164 || 'Not provided'}</dd>
+              <dt>Member country</dt><dd>{row.member_country_code || 'Not set'}</dd>
+              <dt>Identity check</dt><dd>{row.identity_status ? label(row.identity_status) : 'Not submitted'}</dd>
+              <dt>Member ID</dt><dd><code>{row.user_id}</code></dd>
+            </dl>
+          </div>
           <div className="product-price">{money(row.amount_minor, row.currency, row.minor_exponent)}</div>
           <p>Payment confirmed {row.settled_at ? new Date(row.settled_at).toLocaleString() : '—'}</p>
           <form action={approveSelection as any} className="management-row">
@@ -124,8 +135,59 @@ export default async function Memberships({ searchParams }: { searchParams: { st
           <input type="hidden" name="state" value={memberState} />
           <button>Apply filter</button>
         </form>
-        <Table rows={paymentRows} cols={['id', 'member', 'plan', 'payment_type', 'country', 'amount', 'state', 'settled', 'created']} />
-        <p className="muted small-note">This view is read-only. Provider settlement is required first; an admin approval activates the paid rank.</p>
+        <div className="scroll"><table>
+          <thead><tr><th>Payment</th><th>Member</th><th>Plan</th><th>Payment type</th><th>Country</th><th>Amount</th><th>State</th><th>Provider</th><th>Settled</th><th>Created</th><th>Review & action</th></tr></thead>
+          <tbody>{payments.map((row: any) => {
+            const approval = approvals.find((item: any) => item.payment_id === row.id);
+            const legalName = [row.legal_first_name, row.legal_last_name].filter(Boolean).join(' ') || 'Not provided';
+            const memberName = row.member_display_name || row.display_name || legalName;
+            return <tr key={row.id}>
+              <td><code title={row.id}>{row.id}</code></td>
+              <td><b>{memberName}</b><br /><small>{row.member_email || 'Email unavailable'}</small></td>
+              <td>{row.display_name}</td>
+              <td>{row.payment_type === 'rank_upgrade' ? row.from_rank + ' → ' + row.to_rank : 'Initial purchase'}</td>
+              <td>{row.country_code}</td>
+              <td>{money(row.amount_minor, row.currency, row.minor_exponent)}</td>
+              <td><span className={'status-tag status-' + row.state}>{row.state}</span></td>
+              <td>{row.provider_code}{row.provider_ref ? <><br /><small>Ref: {row.provider_ref}</small></> : null}</td>
+              <td>{row.paid_at ? new Date(row.paid_at).toLocaleString() : '—'}</td>
+              <td>{new Date(row.created_at).toLocaleString()}</td>
+              <td>
+                <details className="member-review">
+                  <summary>Confirm member</summary>
+                  <div className="identity-confirmation">
+                    <dl className="meta-list">
+                      <dt>Legal name</dt><dd>{legalName}</dd>
+                      <dt>Display name</dt><dd>{row.member_display_name || 'Not set'}</dd>
+                      <dt>Email</dt><dd>{row.member_email || 'Not available'} · {row.email_verified ? 'verified' : 'not verified'}</dd>
+                      <dt>Phone</dt><dd>{row.phone_e164 || 'Not provided'}</dd>
+                      <dt>Member country</dt><dd>{row.member_country_code || 'Not set'}</dd>
+              <dt>Identity check</dt><dd>{row.identity_status ? label(row.identity_status) : 'Not submitted'}</dd>
+                      <dt>Member ID</dt><dd><code>{row.user_id}</code></dd>
+                      <dt>Account created</dt><dd>{row.member_created_at ? new Date(row.member_created_at).toLocaleString() : 'Not available'}</dd>
+                      <dt>Payment reference</dt><dd>{row.provider_ref || 'Not supplied'}</dd>
+                    </dl>
+                  </div>
+                </details>
+                {approval ? <form action={approveSelection as any} className="membership-approve-form">
+                  <input type="hidden" name="payment_id" value={row.id} />
+                  <label>Approval reason<input name="reason" placeholder="Member and settled payment verified" minLength={3} required /></label>
+                  <button type="submit">Approve and activate</button>
+                </form> : row.state === 'pending'
+                  ? <form action={confirmSettlement as any} className="membership-approve-form settlement-form">
+                    <input type="hidden" name="payment_id" value={row.id} />
+                    <label>Provider transaction reference<input name="provider_ref" placeholder="Reference from provider statement" minLength={3} maxLength={200} required /></label>
+                    <label className="settlement-confirm"><input type="checkbox" name="confirmed_received" required /> I verified the exact payment was received.</label>
+                    <label>Confirmation reason<input name="reason" placeholder="Provider statement checked" minLength={3} required /></label>
+                    <button type="submit">Confirm settlement</button>
+                    <small>This records the payment in the ledger. After confirmation, approve the paid rank separately.</small>
+                  </form>
+                  : row.state === 'settled' ? <span className="muted">No approval pending</span> : <span className="muted">Payment is not eligible for approval</span>}
+              </td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+        <p className="muted small-note">For payments verified outside the automatic callback, confirm receipt with the provider reference first. The settlement is posted to the ledger and audited; then approve the paid rank.</p>
       </Card>
       <Card title="Membership rank upgrades">
         <Table rows={upgrades.map((row: any) => ({ ...row, difference_paid: money(row.amount_minor, row.currency, row.minor_exponent) }))} cols={['id', 'user_id', 'from_rank', 'to_rank', 'difference_paid', 'state', 'created_at', 'settled_at']} />

@@ -38,7 +38,8 @@ function act<S extends ZodTypeAny>(
   o: { roles: string[]; action: string; resourceType: string; schema: S; status?: number },
   fn: (ctx: Ctx, body: z.infer<S>) => Promise<Outcome>,
 ): RequestHandler[] {
-  return [requireAuth, requireRoles(...o.roles), h(async (req, res) => {
+  // Super admins may perform any staff action; MFA, reason validation, transaction, and audit still apply.
+  return [requireAuth, requireRoles(...o.roles, ...ROLES.super), h(async (req, res) => {
     const body = o.schema.parse(req.body ?? {});
     const role = req.staff!.roles.find((r) => o.roles.includes(r)) ?? req.staff!.roles[0];
     const out = await tx(async (c) => {
@@ -51,7 +52,9 @@ function act<S extends ZodTypeAny>(
     return out;
   })];
 }
-const read = (roles: string[], fn: (req: Request) => Promise<any>): RequestHandler[] => [requireAuth, requireRoles(...roles), h((req) => fn(req))];
+// Super admins can inspect every admin area; mutations still use the audited action pipeline.
+const read = (roles: string[], fn: (req: Request) => Promise<any>): RequestHandler[] =>
+  [requireAuth, requireRoles(...roles, ...ROLES.super), h((req) => fn(req))];
 const uuid = (v: unknown) => z.string().uuid().parse(v);
 
 admin.get('/me', ...read(ROLES.readAll.concat('auditor'), async (req) => ({ user_id: req.auth!.userId, roles: req.staff!.roles })));
@@ -530,22 +533,69 @@ admin.post('/support/cases/:id/update', ...act({ roles: ROLES.support, action: '
 // ============================================================ membership and referral oversight
 // These records are operational/financial data. Published terms are immutable, and payouts are never edited here.
 admin.get('/memberships/approvals', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async () => (await q(
-  `select pay.id as payment_id, m.id as membership_id, m.user_id, target.country_code,
+  `select pay.id as payment_id, m.id as membership_id, m.user_id, profile.legal_first_name, profile.legal_last_name, profile.display_name, profile.phone_e164, profile.country_code as member_country_code, auth_user.email as member_email, (auth_user.email_confirmed_at is not null) as email_verified, identity.status as identity_status, profile.created_at as member_created_at, target.country_code,
           'initial_purchase'::text as request_type, null::text as from_rank, target.display_name as selected_rank,
           pay.amount_minor, pay.currency, cur.minor_exponent, pay.paid_at as settled_at, pay.created_at as requested_at
      from membership_payments pay join memberships m on m.id=pay.membership_id
      join membership_products target on target.id=m.product_id join currencies cur on cur.code=pay.currency
+     left join profiles profile on profile.user_id=m.user_id
+     left join auth.users auth_user on auth_user.id=m.user_id
+     left join lateral (select status from kyc_cases where user_id=m.user_id order by opened_at desc limit 1) identity on true
     where pay.state='settled' and m.state='pending' and m.approval_state='pending_approval'
     union all
-   select pay.id as payment_id, m.id as membership_id, m.user_id, target.country_code,
+   select pay.id as payment_id, m.id as membership_id, m.user_id, profile.legal_first_name, profile.legal_last_name, profile.display_name, profile.phone_e164, profile.country_code as member_country_code, auth_user.email as member_email, (auth_user.email_confirmed_at is not null) as email_verified, identity.status as identity_status, profile.created_at as member_created_at, target.country_code,
           'rank_upgrade'::text as request_type, source.display_name as from_rank, target.display_name as selected_rank,
           u.amount_minor, u.currency, cur.minor_exponent, pay.paid_at as settled_at, pay.created_at as requested_at
      from membership_upgrades u join membership_payments pay on pay.id=u.payment_id
      join memberships m on m.id=u.membership_id join membership_products source on source.id=u.from_product_id
      join membership_products target on target.id=u.to_product_id join currencies cur on cur.code=u.currency
+     left join profiles profile on profile.user_id=m.user_id
+     left join auth.users auth_user on auth_user.id=m.user_id
+     left join lateral (select status from kyc_cases where user_id=m.user_id order by opened_at desc limit 1) identity on true
     where pay.state='settled' and u.state='pending_approval'
     order by settled_at asc limit 200`)).rows));
 
+admin.post('/memberships/payments/:paymentId/confirm-settlement', ...act({
+  roles: [...ROLES.finance, ...ROLES.super],
+  action: 'membership.payment.settlement.confirm',
+  resourceType: 'membership_payment',
+  schema: z.object({
+    provider_ref: z.string().trim().min(3).max(200),
+    confirmed_received: z.literal(true),
+    reason,
+  }),
+}, async ({ c, req }, b) => {
+  const paymentId = uuid(req.params.paymentId);
+  const payment = (await c.query(
+    'select pay.id, pay.membership_id, m.user_id, pay.provider_code, pay.amount_minor, pay.currency, pay.tax_minor, pay.fee_minor, pay.state ' +
+    'from membership_payments pay join memberships m on m.id=pay.membership_id where pay.id=$1 for update of pay',
+    [paymentId],
+  )).rows[0];
+  if (!payment) throw new AppError('NOT_FOUND', 404, 'Membership payment not found.');
+  if (payment.state !== 'pending') {
+    throw new AppError('INVALID_STATE', 409, 'Only pending membership payments can be confirmed.');
+  }
+
+  const outcome = (await c.query(
+    'select settle_membership_payment($1,$2,$3,$4,$5,$6,$7,$8) as outcome',
+    [payment.provider_code, b.provider_ref, payment.id, payment.amount_minor, payment.currency,
+      payment.tax_minor, payment.fee_minor, req.id],
+  )).rows[0].outcome;
+  const template = outcome === 'membership_pending_approval' ? 'membership_approval_pending'
+    : outcome === 'upgrade_pending_approval' ? 'membership_upgrade_approval_pending' : null;
+  if (template) {
+    await c.query("select outbox_enqueue('notification.send','membership',$1,$2::jsonb,$3)",
+      [payment.id, JSON.stringify({ user_id: payment.user_id, template, resource_type: 'membership_payment', resource_id: payment.id }),
+        'notify:' + template + ':' + payment.id]);
+  }
+
+  return {
+    resourceId: payment.id,
+    before: { state: payment.state },
+    after: { state: 'settled', provider_ref: b.provider_ref, provider_code: payment.provider_code, amount_minor: payment.amount_minor, currency: payment.currency },
+    result: { payment_id: payment.id, state: 'settled', outcome, next_step: 'membership_approval' },
+  };
+}));
 admin.post('/memberships/approvals/:paymentId/approve', ...act({ roles: [...ROLES.finance, ...ROLES.super],
   action: 'membership.selection.approve', resourceType: 'membership_payment', schema: z.object({ reason }) },
   async ({ c, actor, req }, b) => {
@@ -584,12 +634,15 @@ admin.get('/memberships/instances', ...read([...ROLES.finance, ...ROLES.complian
     where ($1::text is null or m.state=$1) order by m.created_at desc limit 100`, [req.query.state ?? null])).rows));
 
 admin.get('/memberships/payments', ...read([...ROLES.finance, ...ROLES.compliance, ...ROLES.audit], async (req) => (await q(
-  `select pay.id, pay.membership_id, m.user_id, p.display_name, p.country_code, pay.provider_code, pay.amount_minor, pay.currency,
+  `select pay.id, pay.membership_id, m.user_id, p.display_name, p.country_code, pay.provider_code, pay.provider_ref, profile.legal_first_name, profile.legal_last_name, profile.display_name as member_display_name, profile.phone_e164, profile.country_code as member_country_code, auth_user.email as member_email, (auth_user.email_confirmed_at is not null) as email_verified, identity.status as identity_status, profile.created_at as member_created_at, pay.amount_minor, pay.currency,
           cur.minor_exponent, pay.state, pay.paid_at, pay.refunded_minor, pay.created_at,
           case when upgrade.id is null then 'initial_purchase' else 'rank_upgrade' end as payment_type,
           from_plan.display_name as from_rank, to_plan.display_name as to_rank
      from membership_payments pay join memberships m on m.id=pay.membership_id
      join membership_products p on p.id=m.product_id join currencies cur on cur.code=pay.currency
+     left join profiles profile on profile.user_id=m.user_id
+     left join auth.users auth_user on auth_user.id=m.user_id
+     left join lateral (select status from kyc_cases where user_id=m.user_id order by opened_at desc limit 1) identity on true
      left join membership_upgrades upgrade on upgrade.payment_id=pay.id
      left join membership_products from_plan on from_plan.id=upgrade.from_product_id
      left join membership_products to_plan on to_plan.id=upgrade.to_product_id

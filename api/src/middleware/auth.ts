@@ -141,6 +141,16 @@ export const requireRoles = (...allowed: string[]): RequestHandler => async (req
     );
     const roles = r.rows.map((x) => x.role_code);
     if (!roles.some((x) => allowed.includes(x) || x === 'super_admin' && allowed.includes('super_admin'))) {
+      if (cfg.NODE_ENV === 'development') {
+        console.warn(JSON.stringify({
+          level: 'warn',
+          request_id: req.id,
+          msg: 'staff authorization denied',
+          user_id: req.auth.userId,
+          roles,
+          allowed_roles: allowed,
+        }));
+      }
       throw new AppError('FORBIDDEN', 403, 'You do not have permission for this action.');
     }
     req.staff = { roles };
